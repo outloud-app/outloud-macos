@@ -46,12 +46,8 @@ struct NativeResearchStatus: View {
             return nil
         }
         let shortfalls = lanes.flatMap { lane -> [String] in
-            if lane.key == "conversations", let platforms = report.conversation_platform_counts {
-                let minimum = (report.release_minimum?["conversations"] ?? 30) / 2
-                return ["X", "Reddit"].compactMap { platform in
-                    guard let count = platforms[platform], count < minimum else { return nil }
-                    return "\(platform) \(count) of \(minimum)"
-                }
+            if lane.key == "conversations" {
+                return report.conversationShortfalls
             }
             let minimum = report.release_minimum?[lane.key] ?? 15
             guard let count = counts[lane.key], count < minimum else { return [] }

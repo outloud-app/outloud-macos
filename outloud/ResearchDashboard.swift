@@ -79,21 +79,6 @@ private struct ResearchBandHeader: View {
     }
 }
 
-private func canShowInResearchFeed(_ item: ReferenceItem) -> Bool {
-    guard item.retrievedFromResearch == true else { return true }
-    let views = item.measuredViews
-    if !item.isCompetitor { return item.category != "Video" || (views ?? 0) >= 1_000 }
-    let likes = item.measuredLikes ?? 0
-    let comments = item.measuredComments ?? 0
-    if item.platform == .reddit { return (item.measuredScore ?? 0) >= 10 || comments >= 5 }
-    if item.category == "Video" { return (views ?? 0) >= 3_000 && (likes >= 15 || comments >= 5) }
-    if item.platform == .x {
-        if let views { return views >= 500 && (likes >= 10 || comments >= 4) }
-        return likes >= 20 || comments >= 8
-    }
-    return likes >= 15 || comments >= 5
-}
-
 private struct ResearchEmpty: View {
     let message: String
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -250,7 +235,7 @@ private struct HomeResearchSections: View {
     static func populatedSections(store: WorkspaceStore, references: [ReferenceItem]) -> [(String, [ReferenceItem])] {
         [
             ("Conversations", references.filter { $0.category == "Conversation" && $0.conversationStatus != "dismissed" }),
-            ("Competitors", references.filter { $0.isCompetitor && $0.category != "Conversation" && canShowInResearchFeed($0) }),
+            ("Competitors", references.filter { $0.isCompetitor && $0.category != "Conversation" }),
             ("Recently saved", references.filter { store.savedIDs.contains($0.id) })
         ].filter { !$0.1.isEmpty }
     }
@@ -358,7 +343,6 @@ struct ResearchDiscoverView: View {
                 && (self.lane == "Competitors" || $0.platform == .instagram || $0.platform == .tiktok)
                 && (isHome || platform == "All platforms" || $0.platform.rawValue == platform)
                 && (!isHome || matchesResearchTopic($0, store.researchTopic))
-                && canShowInResearchFeed($0)
         }
         if isHome { return values }
         switch sort {
