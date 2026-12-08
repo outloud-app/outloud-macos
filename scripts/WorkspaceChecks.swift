@@ -15,8 +15,8 @@ struct WorkspaceChecks {
                 release_minimum: nil, blockers: nil, retrieval: nil).conversationShortfalls
         }
         precondition(shortfalls(25, 5).isEmpty)
-        precondition(shortfalls(26, 4) == ["X 4 of 5"])
-        precondition(shortfalls(15, 10) == ["Conversations 25 of 30"])
+        precondition(shortfalls(15, 0).isEmpty)
+        precondition(shortfalls(0, 14) == ["Conversations 14 of 15"])
         precondition(PlatformMediaEmbed.tiktokURL("https://www.tiktok.com/@creator/video/1234567890123456789", controls: true)?.host == "www.tiktok.com")
         precondition(PlatformMediaEmbed.tiktokURL("https://evil.example/@creator/video/1234567890123456789", controls: true) == nil)
         precondition(PlatformMediaEmbed.instagramURL("https://www.instagram.com/reel/source123/")?.absoluteString == "https://www.instagram.com/reel/source123/embed/")

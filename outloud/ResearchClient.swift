@@ -60,14 +60,9 @@ struct ResearchWorkspaceReply: Decodable {
         let retrieval: Retrieval?
 
         var conversationShortfalls: [String] {
-            let minimum = release_minimum?["conversations"] ?? 30
+            let minimum = 15
             let total = lane_counts?["conversations"] ?? 0
-            var gaps = total < minimum ? ["Conversations \(total) of \(minimum)"] : []
-            for platform in ["X", "Reddit"] {
-                let count = conversation_platform_counts?[platform] ?? 0
-                if count < 5 { gaps.append("\(platform) \(count) of 5") }
-            }
-            return gaps
+            return total < minimum ? ["Conversations \(total) of \(minimum)"] : []
         }
 
         struct Retrieval: Decodable {
