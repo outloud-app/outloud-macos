@@ -98,6 +98,7 @@ struct ResearchSource: Decodable {
     let locked: Bool?
     let section: String?
     let match_reason: String?
+    let match_tier: String?
     let published_at: String?
     let matched_terms: [String]?
     let media: Media?
@@ -136,6 +137,7 @@ struct ResearchSource: Decodable {
         item.retrievedFromResearch = true
         item.conversationSignalType = conversation_signal?.type
         item.matchedTopics = matched_terms
+        item.matchTier = match_tier.flatMap(ResearchMatchTier.init(rawValue:))
         item.thumbnailURL = Self.publicURL(media?.poster ?? (media?.type == "image" ? media?.url : nil))?.absoluteString
         item.videoURL = media?.type == "video" ? Self.publicURL(media?.url)?.absoluteString : nil
         item.transcript = analysis?.transcript

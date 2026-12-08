@@ -88,13 +88,14 @@ struct WorkspaceChecks {
         let legacy = try JSONDecoder().decode(WorkspaceSnapshot.self, from: legacyData)
         precondition(legacy.projects.first?.remoteResearchID == nil)
         precondition(legacy.references.first?.thumbnailURL == nil)
+        precondition(legacy.references.first?.matchTier == nil)
         let resultJSON = #"""
         {"id":"workspace123","results":{"discover":[
-            {"id":"video1","platform":"TikTok","kind":"Video","title":"Real video","author":"Creator","url":"https://example.com/video","summary":"Source caption","competitor":false,"metrics":{"views":42000,"likes":820,"comments":40,"provider":"apify","checked_at":"2026-11-06T05:00:00Z"},"published_at":"2026-11-06T05:00:00.123Z","media":{"type":"video","url":"https://example.com/video.mp4","poster":"https://example.com/poster.jpg"}},
+            {"id":"video1","platform":"X","kind":"Video","match_tier":"adjacent","title":"Real video","author":"Creator","url":"https://example.com/video","summary":"Source caption","competitor":false,"metrics":{"views":42000,"likes":820,"comments":40,"provider":"apify","checked_at":"2026-11-06T05:00:00Z"},"published_at":"2026-11-06T05:00:00.123Z","media":{"type":"video","url":"https://example.com/video.mp4","poster":"https://example.com/poster.jpg"}},
             {"id":"locked","platform":"X","kind":"Text","title":"Locked","author":"Creator","url":"https://example.com/locked","summary":"Do not expose","competitor":false,"locked":true},
             {"id":"unsafe","platform":"X","kind":"Text","title":"Unsafe","author":"Creator","url":"file:///private/data","summary":"Do not open","competitor":false}
         ],"conversations":[
-            {"id":"need1","platform":"Reddit","kind":"Discussion","title":"Need a solution","author":"Person","url":"https://example.com/discussion","summary":"Unresolved problem","competitor":false},
+            {"id":"need1","platform":"Reddit","kind":"Discussion","match_tier":"category","title":"Need a solution","author":"Person","url":"https://example.com/discussion","summary":"Unresolved problem","competitor":false},
             {"id":"pitch","platform":"Reddit","kind":"Discussion","title":"Buy my tool","author":"Vendor","url":"https://example.com/promotion","summary":"Promotion","competitor":true}
         ]}}
         """#
@@ -104,6 +105,8 @@ struct WorkspaceChecks {
         precondition(mapped.count == 2)
         precondition(mapped[0].videoURL == "https://example.com/video.mp4")
         precondition(mapped[0].thumbnailURL == "https://example.com/poster.jpg")
+        precondition(mapped[0].platform == .x && mapped[0].matchTier == .adjacent)
+        precondition(mapped[1].matchTier == .category)
         precondition(mapped[0].transcript == nil)
         precondition(mapped[0].measuredViews == 42000 && mapped[0].measuredLikes == 820)
         precondition(mapped[1].measuredViews == nil)
@@ -115,7 +118,9 @@ struct WorkspaceChecks {
         restored.setConversationStatus(mapped[1], status: "lead")
         restored.applyResearch(response, to: projectID)
         precondition(restored.references.first(where: { $0.id == mapped[1].id })?.conversationStatus == "lead")
-        precondition(WorkspaceStore(storageURL: file).references.first(where: { $0.id == mapped[1].id })?.conversationStatus == "lead")
+        let persistedResearch = WorkspaceStore(storageURL: file).references
+        precondition(persistedResearch.first(where: { $0.id == mapped[1].id })?.conversationStatus == "lead")
+        precondition(persistedResearch.first(where: { $0.id == mapped[0].id })?.matchTier == .adjacent)
         restored.setConversationStatus(mapped[1], status: "new")
         let empty = try JSONDecoder().decode(ResearchWorkspaceReply.self, from: Data(#"{"id":"workspace123","results":{"discover":[],"conversations":[]}}"#.utf8))
         let retainedBeforePartial = restored.projectReferences.count

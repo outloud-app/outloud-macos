@@ -79,6 +79,11 @@ struct Project: Identifiable, Codable, Equatable {
     var iconCustomized: Bool?
 }
 
+enum ResearchMatchTier: String, Codable, CaseIterable {
+    case exact, adjacent, category
+    var label: String { rawValue.capitalized }
+}
+
 struct ReferenceItem: Identifiable, Codable, Equatable {
     var id: String
     var projectID: UUID
@@ -106,6 +111,7 @@ struct ReferenceItem: Identifiable, Codable, Equatable {
     var measuredScore: Int?
     var conversationStatus: String?
     var matchedTopics: [String]?
+    var matchTier: ResearchMatchTier?
 }
 
 struct StudioDraft: Identifiable, Codable, Equatable {
