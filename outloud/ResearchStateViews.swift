@@ -54,6 +54,9 @@ struct NativeResearchStatus: View {
             return ["\(lane.label) \(count) of \(minimum)"]
         }
         guard !shortfalls.isEmpty else { return nil }
+        if let message = report.acquisitionMessage(conversations: lanes.contains { $0.key == "conversations" }) {
+            return shortfalls.joined(separator: " · ") + ". " + message
+        }
         let issues = (results.research_issues ?? []) + (report.blockers ?? [])
         let paused = issues.contains { $0.localizedCaseInsensitiveContains("fresh collection is paused")
             || $0.localizedCaseInsensitiveContains("monthly account allowance") }

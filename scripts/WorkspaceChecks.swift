@@ -6,17 +6,39 @@ struct WorkspaceChecks {
     @MainActor static func main() throws {
         if let path = ProcessInfo.processInfo.environment["OUTLOUD_CHECK_RESPONSE_JSON"] {
             let reply = try JSONDecoder().decode(ResearchWorkspaceReply.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
-            print("Real response decoded: \(reply.results.discover.count) media/competitor posts, \(reply.results.conversations.count) conversations")
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent("outloud-response-\(UUID()).json")
+            defer { try? FileManager.default.removeItem(at: file) }
+            let store = WorkspaceStore(storageURL: file)
+            let project = Project(name: "Offline research check", description: "A temporary workspace for testing research delivery.", audience: "", website: "")
+            store.projects = [project]
+            store.selectedProjectID = project.id
+            let mapped = reply.references(projectID: project.id)
+            store.applyResearch(reply, to: project.id)
+            let reopened = WorkspaceStore(storageURL: file).references.filter { $0.projectID == project.id }
+            let outputTiers = Dictionary(uniqueKeysWithValues: mapped.map { ($0.id, $0.matchTier) })
+            let storedTiers = Dictionary(uniqueKeysWithValues: reopened.map { ($0.id, $0.matchTier) })
+            precondition(outputTiers == storedTiers)
+            let media = mapped.filter { !$0.isCompetitor && $0.category != "Conversation" }
+            let competitors = mapped.filter(\.isCompetitor)
+            let discussions = mapped.filter { $0.category == "Conversation" }
+            if let lanes = reply.results.quality_report?.lane_counts {
+                precondition(lanes["discover"] == media.count)
+                precondition(lanes["competitors"] == competitors.count)
+                precondition(lanes["conversations"] == discussions.count)
+            }
+            print("Backend payload decoded, stored and filtered: \(media.count) For You, \(competitors.count) Competitors, \(discussions.count) Conversations")
             return
         }
         func shortfalls(_ reddit: Int, _ x: Int) -> [String] {
             ResearchWorkspaceReply.QualityReport(lane_counts: ["conversations": reddit + x],
                 conversation_platform_counts: ["Reddit": reddit, "X": x],
-                release_minimum: nil, blockers: nil, retrieval: nil).conversationShortfalls
+                release_minimum: nil, blockers: nil, retrieval: nil, stopping_condition: nil).conversationShortfalls
         }
         precondition(shortfalls(25, 5).isEmpty)
         precondition(shortfalls(15, 0).isEmpty)
         precondition(shortfalls(0, 14) == ["Conversations 14 of 15"])
+        let paused = try JSONDecoder().decode(ResearchWorkspaceReply.QualityReport.self, from: Data(#"{"stopping_condition":"apify_monthly_capacity"}"#.utf8))
+        precondition(paused.acquisitionMessage(conversations: true) == "The research provider has reached its monthly allowance.")
         precondition(PlatformMediaEmbed.tiktokURL("https://www.tiktok.com/@creator/video/1234567890123456789", controls: true)?.host == "www.tiktok.com")
         precondition(PlatformMediaEmbed.tiktokURL("https://evil.example/@creator/video/1234567890123456789", controls: true) == nil)
         precondition(PlatformMediaEmbed.instagramURL("https://www.instagram.com/reel/source123/")?.absoluteString == "https://www.instagram.com/reel/source123/embed/")
@@ -138,7 +160,9 @@ struct WorkspaceChecks {
         precondition(reopened.project?.researchKeywords == ["time spent researching"])
         precondition(reopened.project?.competitors == ["Example competitor"])
         let brief = ResearchBrief(project: reopened.project!)
-        precondition(brief.features.isEmpty && brief.keywords == ["time spent researching"] && brief.competitors == ["Example competitor"])
+        let payload = try JSONSerialization.jsonObject(with: JSONEncoder().encode(brief)) as? [String: Any]
+        precondition(payload?["problem"] == nil && payload?["features"] == nil)
+        precondition(brief.keywords == ["time spent researching"] && brief.competitors == ["Example competitor"])
         precondition(!ResearchKeywords.valid(" , ， "))
         precondition(ResearchKeywords.valid(String(repeating: "a", count: 100)))
         precondition(!ResearchKeywords.valid(String(repeating: "a", count: 101)))

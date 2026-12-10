@@ -8,8 +8,6 @@ struct ResearchBrief: Encodable {
     let description: String
     let category: String
     let audience: String
-    let problem: String
-    let features: [String]
     let competitors: [String]
     let keywords: [String]
 
@@ -35,8 +33,6 @@ struct ResearchBrief: Encodable {
         description = project.description
         category = project.researchCategory ?? "other"
         audience = project.audience
-        problem = String(project.description.prefix(400))
-        features = []
         keywords = project.researchKeywords ?? []
         competitors = project.competitors ?? []
     }
@@ -58,21 +54,42 @@ struct ResearchWorkspaceReply: Decodable {
         let release_minimum: [String: Int]?
         let blockers: [String]?
         let retrieval: Retrieval?
+        let stopping_condition: String?
 
         var conversationShortfalls: [String] {
-            let minimum = 15
+            let minimum = release_minimum?["conversations"] ?? 15
             let total = lane_counts?["conversations"] ?? 0
             return total < minimum ? ["Conversations \(total) of \(minimum)"] : []
         }
 
         struct Retrieval: Decodable {
             let native_collections: [Collection]?
+            let x_canary: Canary?
+
+            struct Canary: Decodable {
+                let status: String
+            }
 
             struct Collection: Decodable {
                 let platform: String
                 let lane: String
                 let returned: Int?
                 let status: String?
+            }
+        }
+
+        func acquisitionMessage(conversations: Bool) -> String? {
+            switch stopping_condition {
+            case "apify_monthly_capacity": return "The research provider has reached its monthly allowance."
+            case "apify_access_unavailable": return "The research provider is unavailable."
+            case "gemini_daily_quota": return "Research review has reached its daily provider limit."
+            case "cache_only", "budget_limited": return "Fresh collection is paused."
+            case "conversation_plan_empty" where conversations: return "No usable conversation searches were available."
+            default:
+                if conversations, let x = retrieval?.x_canary, x.status != "healthy" {
+                    return "X collection is unavailable."
+                }
+                return nil
             }
         }
     }
