@@ -26,42 +26,17 @@ struct NativeResearchStatus: View {
     }
 
     private var coverageMessage: String? {
-        guard let id = store.selectedProjectID,
-              let results = store.researchCoverage[id],
-              let report = results.quality_report,
-              let counts = report.lane_counts else { return nil }
-        let lanes: [(key: String, label: String)]
-        if store.area == .home {
-            lanes = [("discover", "For You"), ("competitors", "Competitors"), ("conversations", "Conversations")]
-        } else if store.area == .workspace {
-            switch store.page {
-            case .discover:
-                lanes = store.discoveryLane == "Competitors" ? [("competitors", "Competitors")] : [("discover", "For You")]
-            case .conversations:
-                lanes = [("conversations", "Conversations")]
-            default:
-                return nil
-            }
-        } else {
-            return nil
+        if let state = store.project?.researchState {
+            if let notice = state.notice { return notice }
+            let section: ResearchSection = store.page == .conversations ? .conversations :
+                (store.discoveryLane == "Competitors" && store.area != .home ? .competitors : .forYou)
+            if state.sections[section.rawValue]?.status == "partial" { return "Some results are still unavailable." }
+            if state.sections[section.rawValue]?.status == "blocked" { return "This section could not finish collecting posts." }
         }
-        let shortfalls = lanes.flatMap { lane -> [String] in
-            if lane.key == "conversations" {
-                return report.conversationShortfalls
-            }
-            let minimum = report.release_minimum?[lane.key] ?? 15
-            guard let count = counts[lane.key], count < minimum else { return [] }
-            return ["\(lane.label) \(count) of \(minimum)"]
+        if let id = store.selectedProjectID {
+            return store.researchCoverage[id]?.quality_report?.acquisitionMessage(conversations: store.page == .conversations)
         }
-        guard !shortfalls.isEmpty else { return nil }
-        if let message = report.acquisitionMessage(conversations: lanes.contains { $0.key == "conversations" }) {
-            return shortfalls.joined(separator: " · ") + ". " + message
-        }
-        let issues = (results.research_issues ?? []) + (report.blockers ?? [])
-        let paused = issues.contains { $0.localizedCaseInsensitiveContains("fresh collection is paused")
-            || $0.localizedCaseInsensitiveContains("monthly account allowance") }
-        return shortfalls.joined(separator: " · ") + (paused ? ". Fresh collection is paused." : ".")
-
+        return nil
     }
 }
 

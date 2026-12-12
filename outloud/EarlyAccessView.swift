@@ -35,7 +35,7 @@ struct EarlyAccessRootView: View {
                 if !license.hasCompletedInitialCheck { restoring }
                 else if license.hasReservation { countdown } else { activation }
                 HStack {
-                    Link("Support", destination: URL(string: "mailto:support@tryoutloud.xyz")!)
+                    Link("Support", destination: SupportLinks.contact)
                     Button("Check for Updates…") { AppUpdater.shared.check() }.buttonStyle(.plain).padding(.leading, 16)
                     Spacer()
                     Label("License verified", systemImage: "checkmark.shield").opacity(license.hasReservation ? 1 : 0)

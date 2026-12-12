@@ -77,6 +77,17 @@ struct Project: Identifiable, Codable, Equatable {
     var iconURL: String?
     var iconData: Data?
     var iconCustomized: Bool?
+    var initialResearchPending: Bool?
+    var followedSourcesChanged: Bool?
+    var researchState: ResearchProjectState?
+}
+
+struct ResearchProjectState: Codable, Equatable {
+    var sections: [String: ResearchDelivery.Section]
+    var competitors: [String: ResearchDelivery.Competitor]
+    var targets: [ResearchDelivery.Target]
+    var notice: String?
+    var status: String?
 }
 
 enum ResearchMatchTier: String, Codable, CaseIterable {
@@ -112,6 +123,48 @@ struct ReferenceItem: Identifiable, Codable, Equatable {
     var conversationStatus: String?
     var matchedTopics: [String]?
     var matchTier: ResearchMatchTier?
+    var canonicalPublicationID: String?
+    var sectionMemberships: [String: ResearchDelivery.Membership]?
+    var indexedText: String?
+    var publicationDate: Date?
+    var measuredShares: Int?
+
+    func belongs(to section: ResearchSection) -> Bool {
+        if let sectionMemberships {
+            guard sectionMemberships[section.rawValue] != nil else { return false }
+            if section == .forYou {
+                guard [.instagram, .tiktok].contains(platform) else { return false }
+                if category == "Video" { return true }
+                let path = URL(string: sourceURL ?? "")?.path ?? ""
+                return isIndexedOnly && (platform == .tiktok ? path.contains("/video/") : path.hasPrefix("/reel/"))
+            }
+            return true
+        }
+        switch section {
+        case .conversations: return category == "Conversation" && !isCompetitor && [.reddit, .x].contains(platform)
+        case .competitors: return isCompetitor
+        case .forYou: return !isCompetitor && category == "Video" && [.instagram, .tiktok].contains(platform)
+        }
+    }
+
+    var competitorIDs: [String] {
+        sectionMemberships?[ResearchSection.competitors.rawValue]?.attribution?.compactMap(\.competitor_id) ?? []
+    }
+
+    var hasSeparateHeadline: Bool {
+        let firstLine = title.split(whereSeparator: \.isNewline).first.map(String.init) ?? title
+        return platform == .reddit || excerpt.isEmpty || !excerpt.hasPrefix(firstLine)
+    }
+
+    var readableBody: String {
+        excerpt.replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
+    }
+
+    var isIndexedOnly: Bool {
+        guard let sectionMemberships, !sectionMemberships.isEmpty else { return false }
+        return sectionMemberships.values.allSatisfy { $0.retrieval_status != "verified_original" }
+    }
 }
 
 struct StudioDraft: Identifiable, Codable, Equatable {
@@ -141,6 +194,11 @@ struct WatchTarget: Identifiable, Codable {
 }
 
 enum SocialProfile {
+    static func handle(_ raw: String?) -> String? {
+        guard let raw, let value = URL(string: raw)?.pathComponents.last, value != "/" else { return nil }
+        return value.trimmingCharacters(in: CharacterSet(charactersIn: "@ /")).lowercased()
+    }
+
     static func resolve(_ name: String, platform: Platform) -> (url: URL, platform: Platform)? {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
         var raw = value
@@ -150,6 +208,7 @@ enum SocialProfile {
             case .x: base = "https://x.com/"
             case .instagram: base = "https://www.instagram.com/"
             case .tiktok: base = "https://www.tiktok.com/@"
+            case .reddit: base = "https://www.reddit.com/user/"
             default: return nil
             }
             raw = base + value.dropFirst()
@@ -157,6 +216,10 @@ enum SocialProfile {
         guard let url = URL(string: raw), url.scheme == "https", url.user == nil, url.password == nil,
               url.port == nil, let host = url.host?.lowercased().replacingOccurrences(of: "www.", with: "") else { return nil }
         let path = url.pathComponents.filter { $0 != "/" }
+        if ["reddit.com", "old.reddit.com"].contains(host), path.count == 2,
+           ["u", "user"].contains(path[0]), path[1].range(of: "^[A-Za-z0-9_-]{3,20}$", options: .regularExpression) != nil {
+            return (URL(string: "https://www.reddit.com/user/" + path[1]) ?? url, .reddit)
+        }
         guard path.count == 1, let handle = path.first, !["home", "explore", "accounts", "login", "p", "reel", "search", "i"].contains(handle.lowercased()) else { return nil }
         let detected: Platform
         switch host {

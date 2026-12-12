@@ -42,8 +42,9 @@ struct ResearchWorkspaceReply: Decodable {
     let id: String
     let results: Results
     func references(projectID: UUID) -> [ReferenceItem] {
-        let content = results.discover.compactMap { $0.reference(projectID: projectID, conversation: false) }
-        let discussions = results.conversations.filter { !$0.competitor }.compactMap { $0.reference(projectID: projectID, conversation: true) }
+        if let delivery = results.delivery, delivery.version == 1 { return delivery.references(projectID: projectID) }
+        let content = (results.discover ?? []).compactMap { $0.reference(projectID: projectID, conversation: false) }
+        let discussions = (results.conversations ?? []).filter { !$0.competitor }.compactMap { $0.reference(projectID: projectID, conversation: true) }
         var seen = Set<String>()
         return (content + discussions).filter { seen.insert($0.id).inserted }
     }
@@ -95,11 +96,12 @@ struct ResearchWorkspaceReply: Decodable {
     }
 
     struct Results: Decodable {
-        let discover: [ResearchSource]
-        let conversations: [ResearchSource]
+        let discover: [ResearchSource]?
+        let conversations: [ResearchSource]?
         let notice: String?
         let quality_report: QualityReport?
         let research_issues: [String]?
+        let delivery: ResearchDelivery?
     }
 }
 
@@ -125,7 +127,7 @@ struct ResearchSource: Decodable {
     struct ConversationSignal: Decodable { let type: String; let quote: String }
     struct Metrics: Decodable {
         let views: Int?; let plays: Int?; let likes: Int?; let comments: Int?; let score: Int?
-        let provider: String?; let checked_at: String?
+        let provider: String?; let checked_at: String?; let shares: Int?
     }
     struct Media: Decodable { let type: String; let url: String?; let poster: String? }
     struct Analysis: Decodable { let problem_quote: String?; let product_problem: String?; let transcript: String? }
@@ -167,7 +169,10 @@ struct ResearchSource: Decodable {
         if let published_at {
             let formatter = ISO8601DateFormatter()
             formatter.formatOptions = [.withInternetDateTime,.withFractionalSeconds]
-            if let date = formatter.date(from: published_at) ?? ISO8601DateFormatter().date(from: published_at) { item.createdAt = date }
+            if let date = formatter.date(from: published_at) ?? ISO8601DateFormatter().date(from: published_at) {
+                item.createdAt = date
+                item.publicationDate = date
+            }
         }
         return item
     }
@@ -221,13 +226,16 @@ struct ResearchClient {
         endpoint = url
     }
 
-    private func request<T: Decodable>(_ path: String, body: Data? = nil) async throws -> T {
+    private func request<T: Decodable>(_ path: String, body: Data? = nil,
+                                       researchContract: Bool = false, deadline: Date? = nil) async throws -> T {
         var request = URLRequest(url: endpoint.appending(path: path))
         request.httpMethod = body == nil ? "GET" : "POST"
         request.httpBody = body
-        request.timeoutInterval = 150
+        let timeout: TimeInterval = researchContract ? 12 : 150
+        request.timeoutInterval = min(timeout, max(0.1, deadline?.timeIntervalSinceNow ?? timeout))
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if researchContract { request.setValue("1", forHTTPHeaderField: "X-Outloud-Research-Contract") }
         #if DEBUG
         if endpoint.scheme == "http", ["127.0.0.1", "localhost"].contains(endpoint.host ?? ""),
            ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] != "1" {
@@ -248,7 +256,7 @@ struct ResearchClient {
             }
             throw ResearchError.response
         }
-        guard data.count < 2_000_000 else { throw ResearchError.response }
+        if !researchContract && data.count >= 2_000_000 { throw ResearchError.response }
         return try JSONDecoder().decode(T.self, from: data)
     }
 
@@ -284,46 +292,68 @@ struct ResearchClient {
 
     func prepare(_ project: Project, targets: [WatchTarget] = []) async throws -> String {
         try Self.validateBrief(project)
-        let reply: Created = try await request("desktop/research", body: JSONEncoder().encode(ResearchBrief(project: project, targets: targets)))
+        let reply: Created = try await request("desktop/research", body: JSONEncoder().encode(ResearchBrief(project: project, targets: targets)),
+                                               researchContract: true)
         guard reply.id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
         return reply.id
     }
 
-    func load(_ id: String, onProgress: ((ResearchWorkspaceReply) -> Void)? = nil) async throws -> ResearchWorkspaceReply {
+    struct ModelRegistry: Decodable {
+        let default_model: String
+        let models: [Option]
+        struct Option: Decodable, Identifiable { let id: String; let label: String; let free: Bool }
+    }
+
+    func researchModels() async throws -> ModelRegistry { try await request("desktop/research/models") }
+
+    func load(_ id: String, deadline: Date, model: String?, retry: Bool,
+              onProgress: (ProgressReply) -> Void) async throws -> ProgressReply {
         guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
         let path = "desktop/projects/" + id + "/stream"
-        var state: ProgressReply = try await request(path, body: Data("{}".utf8))
-        let maximumDeadline = Date().addingTimeInterval(900)
-        var deadline = min(Date().addingTimeInterval(360), maximumDeadline)
-        var deliveredRevision: Int?
-        var deliveredUnversionedSnapshot = false
+        let options = ResearchStart(model: model, retry: retry,
+                                    seconds_remaining: min(300, max(0.1, deadline.timeIntervalSinceNow)),
+                                    request_id: UUID().uuidString)
+        let body = try JSONEncoder().encode(options)
+        var state: ProgressReply
+        do { state = try await request(path, body: body, researchContract: true, deadline: deadline) }
+        catch let error as URLError where error.code != .cancelled {
+            // The server may have accepted the original request before the connection went away.
+            state = try await request(path, researchContract: true, deadline: deadline)
+        }
+        var deliveredRevision = -1
         while true {
             try Task.checkCancellation()
-            if state.status == "complete", let workspace = state.workspace { return workspace }
-            if let partial = state.workspace {
-                if let revision = state.revision {
-                    if revision != deliveredRevision {
-                        onProgress?(partial)
-                        deliveredRevision = revision
-                        deadline = min(Date().addingTimeInterval(360), maximumDeadline)
-                    }
-                } else if !deliveredUnversionedSnapshot {
-                    onProgress?(partial)
-                    deliveredUnversionedSnapshot = true
-                    deadline = min(Date().addingTimeInterval(360), maximumDeadline)
-                }
+            if let revision = state.revision, revision > deliveredRevision {
+                onProgress(state)
+                deliveredRevision = revision
             }
-            if state.status == "failed" { throw ResearchError.rejected(state.error ?? "Research could not finish. Your existing results are safe.") }
-            guard Date() < deadline else { throw ResearchError.rejected("Research is taking longer than usual. Your project and existing results are safe; try again shortly.") }
-            try await Task.sleep(for: .milliseconds(1200))
-            state = try await request(path)
+            if ["complete", "partial", "failed"].contains(state.status) { return state }
+            guard state.status == "running" else { throw ResearchError.response }
+            guard Date() < deadline else {
+                return ProgressReply(status: "partial", revision: nil, workspace: state.workspace,
+                    error: "Initial research reached five minutes. Your available results are saved.", milestones: state.milestones)
+            }
+            try await Task.sleep(for: .seconds(min(1.2, max(0, deadline.timeIntervalSinceNow))))
+            guard Date() < deadline else { continue }
+            do { state = try await request(path, researchContract: true, deadline: deadline) }
+            catch let error as URLError where error.code != .cancelled {
+                guard Date() < deadline else { continue }
+                try await Task.sleep(for: .seconds(1))
+            }
         }
     }
-    private struct ProgressReply: Decodable {
+    private struct ResearchStart: Encodable {
+        let model: String?
+        let retry: Bool
+        let seconds_remaining: Double
+        let request_id: String
+    }
+    struct ProgressReply: Decodable {
         let status: String
         let revision: Int?
         let workspace: ResearchWorkspaceReply?
         let error: String?
+        let milestones: [String: String]?
     }
     private struct Created: Decodable { let id: String }
     private struct ServiceError: Decodable { let detail: String }

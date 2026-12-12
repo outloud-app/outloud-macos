@@ -1,0 +1,23 @@
+# Desktop research integration validation
+
+The macOS client uses the authenticated desktop stream with delivery contract version 1. An initial job sends the ordinary product brief, including the audience, keywords and supplied competitors. The selected model applies to strategy and ranking for that whole job. The server verifies that the model supports tools and free inference before it starts. The registry currently offers Nemotron 3.5 Super VL and the server default.
+
+The backend persists the attempt, deadline, revision and latest snapshot before responding to polling. Separate worker state and rank order survive delivery. A repeated start joins the active job or returns the prior terminal snapshot. Closing the app ends desktop polling. The bounded server job can finish and settle its reservations. Desktop research is explicitly enabled by server configuration and uses the existing financial ledger. Legacy research and scheduled refresh routes continue to use their existing paths.
+
+Each publication has one canonical record and may belong to several sections. Desktop migration preserves local saved and draft identities when a previously cached publication matches a canonical URL. Legacy drafts, manual imports, followed sources and conversation notes remain in the existing workspace file. For You displays Instagram Reels and TikTok videos. Competitors can show posts from all four platforms and groups businesses by verified publisher affiliation. Following uses originals in the current project. Adding or removing a source updates its local feed and carries the source selection into the next explicit research session.
+
+## Native application smoke test
+
+The Debug and Release configurations built with Xcode. The Debug app ran against an isolated loopback service using the recorded MacroFactor research and Competitors evidence, with provider execution disabled. The ordinary iOS and Launched onboarding path read the public page, cached its publisher-declared 192 × 192 icon, and passed the entered audience, five keywords and Cronometer to the job. Project creation saved the project, resized the app to a 432 × 587 native window including its title bar, showed independent worker milestones, and expanded automatically to a workspace with skeletons before displaying results. The recorded run exercised delivery across all three sections.
+
+Cronometer’s source group showed its Instagram and X publications. A timeline card opened a text-only detail. Save persisted the reference and Open original launched the exact X permalink in Safari. The native Search panel showed section and platform, supported arrow and Return navigation, and preserved project history across restart. Escape and Clear worked. The Settings panel loaded the server’s model choices and persisted the selection. Selecting a model, following a topic and reopening the ready project left the isolated backend at one job start. The 51-topic layout retained its scrollable source panel. At 1180 points wide it moved the source management to a sheet and found the last source by name.
+
+The older Watchers backend payload and migration fixtures exercised the legacy decoder and workspace store. The installed app’s personal workspace file is protected by macOS container access, so the application smoke tests used isolated files. The rectangular color artifacts from the supplied reference did not reproduce in the captured Following, Search or Settings surfaces. The test did not establish what caused the artifacts in the earlier build.
+
+All 561 backend tests passed, including owner isolation, repeat starts, deadline recovery, preservation after a failed refresh and preview access for returned originals. The Swift workspace checks passed, including canonical migration with existing saves and draft references, explicit memberships, ranking, indexed search and founder attribution.
+
+## Provider capacity and release gate
+
+The read-only capacity check found two local free OpenRouter requests, 54 hosted Exa calls, $4.3203 in included Apify capacity and zero unsettled Apify receipts. The regular $5 internal monthly budget had $5.253192 committed or spent. Live desktop validation requires authorized internal acquisition headroom and sufficient legitimate inference capacity for three workers. This session made zero metered provider calls and spent $0.
+
+The new v1 path is gated by the existing service’s private environment and requires an authorized per-job prepaid cap. The running loopback service on port 8766 was inspected before work. Validation used separate loopback instances and isolated storage. A release build needs its configured HTTPS research service to serve v1. Production deployment and credentials stayed outside this phase.

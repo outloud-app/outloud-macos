@@ -405,6 +405,9 @@ struct ReferenceDetail: View {
                           systemImage: store.savedIDs.contains(reference.id) ? "bookmark.fill" : "bookmark")
                 }.buttonStyle(AppButtonStyle())
             }.padding(22)
+            if store.page == .following && store.area == .workspace {
+                followingDetail
+            } else {
             GeometryReader { geometry in
                 let height = max(160, geometry.size.height - 22)
                 let portrait = reference.category == "Video"
@@ -428,9 +431,20 @@ struct ReferenceDetail: View {
                             if portrait {
                                 section("Opening hook", openingHook)
                             }
-                            section("Why it fits", reference.approach)
-                            if reference.excerpt != reference.title {
-                                section(portrait || reference.category == "Image" ? "Original caption" : "Original post", reference.excerpt)
+                            if let affiliation = reference.sectionMemberships?["competitors"]?.attribution?.first {
+                                let company = affiliation.competitor_id.flatMap { store.project?.researchState?.competitors[$0]?.name }
+                                if let company {
+                                    section(company, affiliation.publisher_role?.capitalized ?? "Affiliated publisher")
+                                }
+                            }
+                            if let rank = reference.sectionMemberships?[store.discoveryLane == "Competitors" ? "competitors" : "for_you"]?.ranking?.reason,
+                               !rank.isEmpty {
+                                section("Research note", rank)
+                            } else if !reference.approach.isEmpty {
+                                section("Why it fits", reference.approach)
+                            }
+                            if reference.excerpt != reference.title && !reference.excerpt.isEmpty {
+                                section(reference.isIndexedOnly ? "Indexed excerpt" : (portrait || reference.category == "Image" ? "Original caption" : "Original post"), reference.excerpt)
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
                     }.frame(maxWidth: .infinity)
@@ -438,6 +452,35 @@ struct ReferenceDetail: View {
                     studioPreview.frame(width: min(230, geometry.size.width * 0.23))
                 }.padding(.horizontal, 20).padding(.bottom, 20)
             }
+        }
+    }
+    }
+
+    private var followingDetail: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack(spacing: 8) {
+                    PlatformBadge(platform: reference.platform, size: 25)
+                    Text(reference.author).font(AppFont.ui(14, weight: .semibold))
+                    if let date = reference.publicationDate { Text(date, format: .dateTime.month().day().year()) }
+                }.foregroundStyle(Palette.secondary)
+                if reference.hasSeparateHeadline {
+                    Text(reference.title).font(AppFont.ui(26, weight: .semibold)).tracking(-0.4)
+                        .textSelection(.enabled)
+                }
+                if !reference.excerpt.isEmpty && (!reference.hasSeparateHeadline || reference.excerpt != reference.title) {
+                    Text(reference.readableBody).font(AppFont.ui(15)).lineSpacing(5).textSelection(.enabled)
+                }
+                if reference.category == "Video", reference.videoURL != nil || reference.platform == .tiktok {
+                    NativeReferenceMedia(reference: reference)
+                        .frame(maxWidth: 370).aspectRatio(9.0 / 16.0, contentMode: .fit)
+                        .clipShape(RoundedRectangle(cornerRadius: 12))
+                } else {
+                    FollowingAttachment(item: reference)
+                }
+                ReferenceMetrics(reference: reference)
+            }.frame(maxWidth: 760, alignment: .leading).padding(25)
+                .frame(maxWidth: .infinity)
         }
     }
 

@@ -199,86 +199,124 @@ struct GlobalSearchView: View {
     var onDismiss: () -> Void
     @State private var query = ""
     @State private var recentSearches: [String] = []
+    @State private var selected = 0
     @FocusState private var focused: Bool
     private var historyKey: String { "outloud.searchHistory." + (store.selectedProjectID?.uuidString ?? "none") }
-    private var references: [ReferenceItem] {
-        store.projectReferences.filter { query.isEmpty || "\($0.title) \($0.author) \($0.excerpt)".localizedCaseInsensitiveContains(query) }
+
+    private enum Entry: Identifiable {
+        case history(String), reference(ReferenceItem)
+        var id: String {
+            switch self {
+            case .history(let term): "history:" + term
+            case .reference(let item): item.id
+            }
+        }
     }
+
+    private var entries: [Entry] {
+        let history = query.isEmpty ? recentSearches.map(Entry.history) : []
+        return history + store.searchReferences(query).map(Entry.reference)
+    }
+
     var body: some View {
+        let results = entries
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass").foregroundStyle(Palette.secondary)
-                TextField("Search this project’s references…", text: $query)
-                    .textFieldStyle(.plain).font(AppFont.ui(14)).focused($focused)
-                    .onSubmit { rememberSearch() }
-                Button("Esc", action: onDismiss).buttonStyle(.plain).font(AppFont.ui(10)).foregroundStyle(Palette.muted)
+                TextField("Search this project", text: $query)
+                    .textFieldStyle(.plain).font(AppFont.ui(16)).focused($focused)
+                    .onSubmit { if results.indices.contains(selected) { open(results[selected]) } else { rememberSearch() } }
+                    .onKeyPress(.downArrow, phases: [.down, .repeat]) { _ in move(1, count: results.count) }
+                    .onKeyPress(.upArrow, phases: [.down, .repeat]) { _ in move(-1, count: results.count) }
+                Button("Esc", action: onDismiss).buttonStyle(.plain).font(AppFont.ui(11)).foregroundStyle(Palette.muted)
                     .keyboardShortcut(.cancelAction)
-            }.padding(22)
-            Divider().overlay(Palette.border)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
-                    if query.isEmpty && !recentSearches.isEmpty {
-                        HStack {
-                            Eyebrow(text: "Recent searches")
-                            Spacer()
-                            Button("Clear") { recentSearches = []; UserDefaults.standard.removeObject(forKey: historyKey) }
-                                .buttonStyle(.plain).font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
-                        }.padding(.vertical, 10)
-                        ForEach(recentSearches, id: \.self) { term in
-                            Button { query = term; rememberSearch() } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "clock.arrow.circlepath").frame(width: 24)
-                                    Text(term).lineLimit(1)
-                                    Spacer()
-                                    Image(systemName: "arrow.up.left").font(.system(size: 10))
-                                }.font(AppFont.ui(12)).foregroundStyle(Palette.secondary).padding(11).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                        }
-                    }
-                    if !references.isEmpty {
-                        Eyebrow(text: "References").padding(.vertical, 10)
-                        ForEach(Array(references.prefix(20))) { reference in
-                            result(reference.title, subtitle: reference.platform.rawValue, symbol: "doc.text") {
-                                rememberSearch()
-                                store.showProjectBrief = false
-                                store.selectedReference = reference
-                                onDismiss()
-                            }
-                        }
-                    } else {
-                        Text(query.isEmpty ? "Searches you make here will appear above." : "No results for “\(query)”.")
-                            .font(AppFont.ui(12)).foregroundStyle(Palette.secondary).padding(.vertical, 25)
-                    }
-                }.padding(18)
+            }.padding(.vertical, 19).padding(.horizontal, 21)
+            Divider()
+            if query.isEmpty && !recentSearches.isEmpty {
+                HStack {
+                    Text("Recent searches").font(AppFont.ui(11, weight: .semibold))
+                    Spacer()
+                    Button("Clear") {
+                        recentSearches = []
+                        selected = 0
+                        UserDefaults.standard.removeObject(forKey: historyKey)
+                    }.buttonStyle(.plain).font(AppFont.ui(11))
+                }.foregroundStyle(Palette.secondary).padding(.horizontal, 21).padding(.top, 12)
             }
-        }.frame(width: 650, height: 450).background(Palette.background).foregroundStyle(Palette.text).preferredColorScheme(.light)
+            if results.isEmpty {
+                Text(query.isEmpty ? "Research results will appear here." : "No results for “\(query)”.")
+                    .font(AppFont.ui(13)).foregroundStyle(Palette.secondary).padding(22)
+                Spacer()
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 3) {
+                            ForEach(Array(results.enumerated()), id: \.element.id) { index, entry in
+                                searchRow(entry, selected: index == selected)
+                                    .id(entry.id)
+                            }
+                        }.padding(10)
+                    }
+                    .onChange(of: selected) { _, value in
+                        if results.indices.contains(value) { proxy.scrollTo(results[value].id) }
+                    }
+                }
+            }
+        }.frame(width: 640, height: min(410, max(145, 82 + CGFloat(results.count) * 55)))
+            .background { NativePanelSurface() }
             .onAppear { recentSearches = UserDefaults.standard.stringArray(forKey: historyKey) ?? []; focused = true }
+            .onChange(of: query) { _, _ in selected = 0 }
             .onExitCommand(perform: onDismiss)
-            .onDisappear { rememberSearch() }
     }
+
+    private func move(_ direction: Int, count: Int) -> KeyPress.Result {
+        guard count > 0 else { return .ignored }
+        selected = min(count - 1, max(0, selected + direction))
+        return .handled
+    }
+
+    private func open(_ entry: Entry) {
+        switch entry {
+        case .history(let value): query = value; focused = true
+        case .reference(let item):
+            rememberSearch()
+            store.showProjectBrief = false
+            store.selectedReference = item
+            onDismiss()
+        }
+    }
+
     private func rememberSearch() {
-        let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let term = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200))
         guard !term.isEmpty else { return }
         recentSearches.removeAll { $0.localizedCaseInsensitiveCompare(term) == .orderedSame }
-        recentSearches.insert(String(term.prefix(200)), at: 0)
-        recentSearches = Array(recentSearches.prefix(5))
-        UserDefaults.standard.set(recentSearches, forKey: historyKey)
+        recentSearches.insert(term, at: 0)
+        UserDefaults.standard.set(Array(recentSearches.prefix(12)), forKey: historyKey)
     }
-    private func result(_ title: String, subtitle: String, symbol: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            HStack(spacing: 12) {
-                Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(Palette.mint).frame(width: 24)
-                VStack(alignment: .leading, spacing: 5) {
-                    Text(title).font(AppFont.ui(12)).lineLimit(1)
-                    Text(subtitle).font(AppFont.ui(10)).foregroundStyle(Palette.muted)
+
+    private func searchRow(_ entry: Entry, selected: Bool) -> some View {
+        Button { open(entry) } label: {
+            HStack(spacing: 11) {
+                switch entry {
+                case .history(let term):
+                    Image(systemName: "clock.arrow.circlepath").frame(width: 26)
+                    Text(term).lineLimit(1)
+                case .reference(let item):
+                    PlatformBadge(platform: item.platform, size: 25)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(item.title).font(AppFont.ui(13, weight: .medium)).lineLimit(1)
+                        let sections = ResearchSection.allCases.filter { item.belongs(to: $0) }.map(\.title)
+                        Text(([item.platform.rawValue] + sections + (item.isIndexedOnly ? ["Indexed"] : [])).joined(separator: " · "))
+                            .font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
+                    }
                 }
                 Spacer()
-                Image(systemName: "return").foregroundStyle(Palette.muted).font(.system(size: 10))
-            }.padding(11).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+                if selected { Image(systemName: "return").font(.system(size: 11)).foregroundStyle(Palette.secondary) }
+            }.padding(10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                .background(selected ? Palette.mint.opacity(0.14) : .clear, in: RoundedRectangle(cornerRadius: 9))
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
-
 
 /// A compact native welcome window; project content stays in the full black workspace.
 struct ProjectWelcomeView: View {
@@ -326,7 +364,7 @@ struct ProjectWelcomeView: View {
             .background((systemScheme == .dark ? Color.black.opacity(0.12) : Color.white.opacity(0.22)), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(systemScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06)))
             HStack {
-                Link("Support", destination: URL(string: "mailto:support@tryoutloud.xyz")!).foregroundStyle(.secondary)
+                Link("Support", destination: SupportLinks.contact).foregroundStyle(.secondary)
                 Spacer()
                 Text("⌘⇧N  New project").foregroundStyle(.tertiary)
             }.font(.system(size: 11)).padding(.top, 18)
@@ -397,14 +435,16 @@ private struct RecentProjectHighlight<Content: View>: View {
 /// Uses Window Server vibrancy, so the desktop behind the window actually shows through.
 struct WelcomeWindowSurface: NSViewRepresentable {
     @Environment(\.colorScheme) private var scheme
+    var blending: NSVisualEffectView.BlendingMode = .behindWindow
     func makeNSView(context: Context) -> NSVisualEffectView {
         let view = NSVisualEffectView()
         view.material = .hudWindow
-        view.blendingMode = .behindWindow
+        view.blendingMode = blending
         view.state = .active
         return view
     }
     func updateNSView(_ view: NSVisualEffectView, context: Context) {
+        view.blendingMode = blending
         view.alphaValue = scheme == .dark ? 1 : 0.72
     }
 }
@@ -420,12 +460,13 @@ struct WelcomeWindowSurface: NSViewRepresentable {
 struct WorkspaceWindowMode: NSViewRepresentable {
     var choosing: Bool
     var creating = false
+    var preparing = false
     final class Coordinator {}
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
         DispatchQueue.main.async {
-            let mode = creating ? 2 : choosing ? 1 : 0
+            let mode = preparing ? 3 : creating ? 2 : choosing ? 1 : 0
             guard let window = view.window else { return }
             guard ProjectWindowMorph.enter(mode: mode, window: window) else { return }
             let initial = ProjectWindowMorph.isInitialMode
@@ -455,7 +496,8 @@ struct WorkspaceWindowMode: NSViewRepresentable {
             let old = ProjectWindowMorph.transitionOrigin ?? window.frame
             window.contentMinSize = .zero
             window.contentMaxSize = NSSize(width: 10000, height: 10000)
-            let size = creating ? NSSize(width: 850, height: 720) : choosing ? NSSize(width: 520, height: 650) : NSSize(width: 1280, height: 820)
+            let size = preparing ? NSSize(width: 432, height: 555) : creating ? NSSize(width: 850, height: 720)
+                : choosing ? NSSize(width: 520, height: 650) : NSSize(width: 1280, height: 820)
             var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
             // SwiftUI reserves the hidden title-bar safe area around fixed content.
             // Include it in the animated destination, not in a second resize at rest.
@@ -560,7 +602,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
                 tint.wantsLayer = true
                 tint.layer?.backgroundColor = NSColor(red: 250.0/255, green: 248.0/255, blue: 240.0/255, alpha: 1).cgColor
                 tint.autoresizingMask = [.width, .height]
-                tint.alphaValue = currentMode == 1 ? 0 : 1
+                tint.alphaValue = translucentDestination ? 0 : 1
                 surface.addSubview(tint)
                 surfaceTint = tint
                 surface.autoresizingMask = [.width, .height]
@@ -596,11 +638,22 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     static func prepareWorkspace() {
         sourceWindow = mainWindow()
         transitionOrigin = sourceWindow?.frame
-        if let frame = transitionOrigin, frame.width < 600 { launcherFrame = frame }
+        if let frame = transitionOrigin, currentMode == 1 { launcherFrame = frame }
         setupReturnFrame = nil
         returnFrame = nil
         capture()
         workspacePending = true
+    }
+    static func preparePreparation() {
+        sourceWindow = mainWindow()
+        transitionOrigin = sourceWindow?.frame
+        setupReturnFrame = nil
+        returnFrame = nil
+        capture()
+    }
+
+    private static var translucentDestination: Bool {
+        (currentMode == 1 || currentMode == 3) && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     }
     static func prepareReturn() {
         sourceWindow = mainWindow()
@@ -651,7 +704,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
                     guard transitionID == id else { return }
                     precondition(backingSurface?.alphaValue == 1, "Backing must fully cover the reveal; complementary alpha fades expose the desktop")
-                    if currentMode != 1 { precondition(surfaceTint?.alphaValue == 1, "Setup/workspace reveal must retain an opaque backdrop") }
+                    if !translucentDestination { precondition(surfaceTint?.alphaValue == 1, "Setup/workspace reveal must retain an opaque backdrop") }
                     fputs("Reveal coverage verified: backing=1 destination=\(currentMode ?? -1)\n", stderr)
                 }
             }
@@ -685,7 +738,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.48
             context.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
-            surfaceTint?.animator().alphaValue = currentMode == 1 ? 0 : 1
+            surfaceTint?.animator().alphaValue = translucentDestination ? 0 : 1
         }
         #if DEBUG
         if ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_MOTION_CHECK"] == "1" {

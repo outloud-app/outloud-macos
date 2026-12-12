@@ -11,6 +11,8 @@ final class WorkspaceStore {
     var researchTopic = ""
     var discoveryLane = "For You"
     var focusedTargetID: UUID?
+    var focusedCompetitorID: String?
+    var followingFilter = "All"
     var projects: [Project] = []
     var selectedProjectID: UUID?
     var references: [ReferenceItem] = []
@@ -34,7 +36,10 @@ final class WorkspaceStore {
     var researchCoverage: [UUID: ResearchWorkspaceReply.Results] = [:]
     var researchNeedsDetails: Set<UUID> = []
     private var researchGeneration = 0
-    private var openingResearchTask: Task<Void, Never>?
+    var preparingProjectID: UUID?
+    var preparationMilestones: [String: String] = [:]
+    var isHydrating = false
+    private var hydrationTask: Task<Void, Never>?
     private var researchTask: Task<Void, Never>?
     private var fileURL: URL?
 
@@ -84,14 +89,19 @@ final class WorkspaceStore {
         watchTargets = snapshot.watchTargets
     }
 
-    func persist() {
-        guard let fileURL else { return }
+    @discardableResult
+    func persist() -> Bool {
+        guard let fileURL else { return persistenceError == nil }
         let snapshot = WorkspaceSnapshot(projects: projects, selectedProjectID: selectedProjectID,
                                          references: references, savedIDs: savedIDs, drafts: drafts, watchTargets: watchTargets)
         do {
             try JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic)
             persistenceError = nil
-        } catch { persistenceError = "Changes couldn't be saved: \(error.localizedDescription)" }
+            return true
+        } catch {
+            persistenceError = "Changes couldn't be saved: \(error.localizedDescription)"
+            return false
+        }
     }
 
     func selectProject(_ id: UUID) {
@@ -104,21 +114,43 @@ final class WorkspaceStore {
         selectedReference = nil
         editingDraftID = nil
         searchText = ""
-        openingResearchTask?.cancel()
-        if !ProjectWindowMorph.isTransitioning {
-            persist()
-            refreshResearch()
-            return
+        focusedTargetID = nil
+        focusedCompetitorID = nil
+        followingFilter = "All"
+        if researchingProjectID != id {
+            researchTask?.cancel()
+            researchGeneration += 1
+            researchingProjectID = nil
         }
-        researchTask?.cancel()
-        openingResearchTask = Task { [weak self] in
+        persist()
+        if project?.initialResearchPending == true, researchingProjectID != id {
+            refreshResearch(retry: false)
+        }
+    }
+
+    func openPreparedProject() {
+        guard let id = preparingProjectID else { return }
+        preparingProjectID = nil
+        isHydrating = true
+        ProjectWindowMorph.prepareWorkspace()
+        selectProject(id)
+        hydrationTask?.cancel()
+        hydrationTask = Task {
             while ProjectWindowMorph.isTransitioning && !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(40))
+                try? await Task.sleep(for: .milliseconds(30))
             }
-            guard !Task.isCancelled, let self, selectedProjectID == id, area == .home else { return }
-            persist()
-            refreshResearch()
+            try? await Task.sleep(for: .milliseconds(140))
+            guard !Task.isCancelled else { return }
+            isHydrating = false
         }
+    }
+
+    func skipPreparation() {
+        if let id = preparingProjectID, let index = projects.firstIndex(where: { $0.id == id }) {
+            projects[index].initialResearchPending = false
+            persist()
+        }
+        openPreparedProject()
     }
 
     @discardableResult
@@ -169,20 +201,30 @@ final class WorkspaceStore {
         projects[index].researchKeywords = keywords
         projects[index].competitors = competitors
         if researchChanged { projects[index].remoteResearchID = nil }
-        persist()
-        if researchChanged { refreshResearch() }
+        guard persist() else { projects[index] = previous; return }
+        if researchChanged {
+            if researchingProjectID == id {
+                researchTask?.cancel()
+                researchGeneration += 1
+                researchingProjectID = nil
+            }
+            refreshResearch(retry: false)
+        }
     }
 
     func beginProjectCreation() {
-        guard !showProjectForm, !ProjectWindowMorph.isTransitioning else { return }
+        guard !showProjectForm, preparingProjectID == nil, !ProjectWindowMorph.isTransitioning else { return }
         ProjectWindowMorph.begin(fromStarter: area == .projects)
         showProjectForm = true
     }
 
     func closeProject() {
-        guard !ProjectWindowMorph.isTransitioning, area != .projects || showProjectForm else { return }
+        guard !ProjectWindowMorph.isTransitioning, area != .projects || showProjectForm || preparingProjectID != nil else { return }
         ProjectWindowMorph.prepareReturn()
         showProjectForm = false
+        preparingProjectID = nil
+        hydrationTask?.cancel()
+        isHydrating = false
         researchTask?.cancel()
         researchGeneration += 1
         researchingProjectID = nil
@@ -206,7 +248,9 @@ final class WorkspaceStore {
         self.page = page
     }
 
-    func addProject(name: String, description: String, audience: String, website: String, color: BrandColor, platform: String = "Mac", status: String = "unlaunched", keywords: [String] = [], competitors: [String] = [], iconURL: String? = nil, iconData: Data? = nil) {
+    @discardableResult
+    func addProject(name: String, description: String, audience: String, website: String, color: BrandColor, platform: String = "Mac", status: String = "unlaunched", keywords: [String] = [], competitors: [String] = [], iconURL: String? = nil, iconData: Data? = nil, prepareWorkspace: Bool = false) -> Bool {
+        guard !prepareWorkspace || preparingProjectID == nil else { return false }
         var project = Project(name: name.trimmingCharacters(in: .whitespacesAndNewlines), description: description,
                               audience: audience, website: website, brandColor: color)
         project.productPlatform = platform
@@ -216,9 +260,26 @@ final class WorkspaceStore {
         project.competitors = competitors
         project.iconURL = iconURL
         project.iconData = iconData
+        if prepareWorkspace { project.initialResearchPending = true }
+        let previousSelection = selectedProjectID
         projects.append(project)
+        selectedProjectID = project.id
+        guard persist() else {
+            projects.removeLast()
+            selectedProjectID = previousSelection
+            return false
+        }
         page = .discover
-        selectProject(project.id)
+        if prepareWorkspace {
+            preparingProjectID = project.id
+            preparationMilestones = [:]
+            showProjectForm = false
+            ProjectWindowMorph.preparePreparation()
+            refreshResearch(retry: false)
+        } else {
+            selectProject(project.id)
+        }
+        return true
     }
 
     func cacheProjectIcons() async {
@@ -235,61 +296,64 @@ final class WorkspaceStore {
         }
     }
 
-    func refreshResearch() {
-        guard !ProjectWindowMorph.isTransitioning, var project, !project.isExample else { return }
+    func refreshResearch(retry: Bool = true) {
+        guard let project, !project.isExample, researchingProjectID != project.id else { return }
         researchTask?.cancel()
         researchGeneration += 1
         let generation = researchGeneration
         let projectID = project.id
+        let deadline = Date().addingTimeInterval(300)
         researchingProjectID = projectID
         researchErrors[projectID] = nil
         researchNeedsDetails.remove(projectID)
+        if preparingProjectID == projectID { preparationMilestones = ["product": "active"] }
         researchTask = Task {
             defer { if researchGeneration == generation { researchingProjectID = nil } }
             do {
                 let client = try ResearchClient()
-                // Enrich older linked projects before attempting research. Never replace a custom brief.
-                if !project.website.isEmpty && (project.iconURL == nil || project.description.trimmingCharacters(in: .whitespacesAndNewlines).count < 30) {
-                    if let metadata = try? await client.metadata(project.website) {
-                        guard !Task.isCancelled else { return }
-                        if project.iconCustomized != true { project.iconURL = metadata.icon ?? project.iconURL }
-                        if project.description.trimmingCharacters(in: .whitespacesAndNewlines).count < 30 {
-                            project.description = metadata.researchDescription
-                            project.remoteResearchID = nil
-                        }
-                        if let index = projects.firstIndex(where: { $0.id == projectID }) {
-                            if projects[index].iconCustomized != true { projects[index].iconURL = project.iconURL }
-                            projects[index].description = project.description
-                            projects[index].remoteResearchID = project.remoteResearchID
-                            persist()
-                        }
-                    }
-                }
-                if let iconURL = project.iconURL, project.iconData == nil,
-                   let data = try? await ProjectIconAsset.download(iconURL), !Task.isCancelled,
-                   let index = projects.firstIndex(where: { $0.id == projectID }), projects[index].iconURL == iconURL, projects[index].iconCustomized != true, projects[index].iconData == nil {
-                    projects[index].iconData = data
-                    persist()
-                }
                 let remoteID: String
-                if let existing = project.remoteResearchID { remoteID = existing }
+                if let existing = project.remoteResearchID, !retry || project.followedSourcesChanged != true {
+                    remoteID = existing
+                }
                 else {
                     remoteID = try await client.prepare(project, targets: watchTargets.filter { $0.projectID == projectID })
-                    guard !Task.isCancelled else { return }
-                    if let index = projects.firstIndex(where: { $0.id == projectID }) {
-                        projects[index].remoteResearchID = remoteID
-                        persist()
+                    guard !Task.isCancelled, researchGeneration == generation,
+                          let index = projects.firstIndex(where: { $0.id == projectID }) else { return }
+                    projects[index].remoteResearchID = remoteID
+                    projects[index].followedSourcesChanged = false
+                    guard persist() else { throw ResearchError.rejected(persistenceError ?? "The project couldn’t be saved.") }
+                }
+                let choice = UserDefaults.standard.string(forKey: "researchModel")
+                let final = try await client.load(remoteID, deadline: deadline, model: choice, retry: retry) { [weak self] state in
+                    guard let self, !Task.isCancelled, self.researchGeneration == generation else { return }
+                    if self.preparingProjectID == projectID, let milestones = state.milestones {
+                        self.preparationMilestones = milestones
+                    }
+                    if state.status == "running", let partial = state.workspace {
+                        self.applyResearch(partial, to: projectID, preservingExisting: true)
                     }
                 }
-                let workspace = try await client.load(remoteID) { [weak self] partial in
-                    guard let self, !Task.isCancelled, self.researchGeneration == generation,
-                          self.selectedProjectID == projectID else { return }
-                    self.applyResearch(partial, to: projectID, preservingExisting: true)
+                guard !Task.isCancelled, researchGeneration == generation,
+                      let index = projects.firstIndex(where: { $0.id == projectID }) else { return }
+                if let workspace = final.workspace {
+                    applyResearch(workspace, to: projectID, preservingExisting: final.status != "complete")
                 }
-                guard !Task.isCancelled else { return }
-                applyResearch(workspace, to: projectID)
+                let state = projects[index].researchState
+                projects[index].researchState = ResearchProjectState(sections: state?.sections ?? [:],
+                    competitors: state?.competitors ?? [:], targets: state?.targets ?? [], notice: final.error, status: final.status)
+                projects[index].initialResearchPending = false
+                guard persist() else { throw ResearchError.rejected(persistenceError ?? "The project couldn’t be saved.") }
+                if final.status == "failed" {
+                    researchErrors[projectID] = final.error ?? ResearchError.response.localizedDescription
+                } else if preparingProjectID == projectID {
+                    researchErrors[projectID] = nil
+                    openPreparedProject()
+                }
             } catch {
-                if !Task.isCancelled {
+                if !Task.isCancelled, researchGeneration == generation {
+                    if preparingProjectID == projectID {
+                        preparationMilestones = preparationMilestones.mapValues { $0 == "active" ? "failed" : $0 }
+                    }
                     researchErrors[projectID] = error.localizedDescription
                     if case ResearchError.invalidBrief = error { researchNeedsDetails.insert(projectID) }
                 }
@@ -298,30 +362,97 @@ final class WorkspaceStore {
     }
 
     func applyResearch(_ workspace: ResearchWorkspaceReply, to projectID: UUID, preservingExisting: Bool = false) {
-        guard projects.contains(where: { $0.id == projectID }) else { return }
+        guard let index = projects.firstIndex(where: { $0.id == projectID }) else { return }
         if workspace.results.quality_report != nil { researchCoverage[projectID] = workspace.results }
+        let delivery = workspace.results.delivery.flatMap { $0.version == 1 ? $0 : nil }
+        let previous = projects[index].researchState
+        if let delivery {
+            projects[index].researchState = ResearchProjectState(sections: delivery.sections,
+                competitors: preservingExisting ? (previous?.competitors ?? [:]).merging(delivery.competitors ?? [:]) { _, new in new }
+                    : delivery.competitors ?? [:],
+                targets: delivery.competitor_targets ?? previous?.targets ?? [],
+                notice: workspace.results.notice, status: previous?.status)
+        }
         let matched = workspace.references(projectID: projectID)
-        guard !matched.isEmpty else { return }
-        let statuses = Dictionary(uniqueKeysWithValues: references.filter { $0.projectID == projectID && $0.conversationStatus != nil }.map { ($0.id, $0.conversationStatus!) })
+        if matched.isEmpty {
+            if projects[index].researchState != previous { persist() }
+            return
+        }
+        let projectItems = references.filter { $0.projectID == projectID && $0.retrievedFromResearch == true }
+        let legacyByURL = Dictionary(grouping: projectItems.compactMap { item in
+            PublicationIdentity.key(item.sourceURL).map { ($0, item) }
+        }, by: \.0)
+        let existingByID = Dictionary(projectItems.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let draftReferences = Set(drafts.filter { $0.projectID == projectID }.compactMap(\.referenceID))
         var updated = references
-        // Preserve manual imports, saved references and every draft when research changes.
+        var aliases: [String: String] = [:]
         if !preservingExisting {
-            updated.removeAll { $0.projectID == projectID && $0.retrievedFromResearch == true && !savedIDs.contains($0.id) && $0.conversationStatus == nil }
+            updated.removeAll { $0.projectID == projectID && $0.retrievedFromResearch == true &&
+                !savedIDs.contains($0.id) && !draftReferences.contains($0.id) && $0.conversationStatus == nil }
         }
         var positions = Dictionary(updated.enumerated().map { ($0.element.id, $0.offset) },
                                    uniquingKeysWith: { first, _ in first })
         for var item in matched {
-            item.conversationStatus = statuses[item.id]
-            if let index = positions[item.id] { updated[index] = item }
+            let siblings = delivery == nil ? [] : PublicationIdentity.key(item.sourceURL)
+                .flatMap { legacyByURL[$0]?.map(\.1) } ?? []
+            let previousItem = existingByID[item.id] ?? siblings.first(where: {
+                savedIDs.contains($0.id) || draftReferences.contains($0.id)
+            }) ?? siblings.first
+            if let previousItem {
+                // Keep the local identity used by Saved, drafts and conversation notes.
+                item.id = previousItem.id
+                item.conversationStatus = previousItem.conversationStatus ?? siblings.compactMap(\.conversationStatus).first
+                for sibling in siblings where sibling.id != item.id { aliases[sibling.id] = item.id }
+                if item.isIndexedOnly && !previousItem.isIndexedOnly {
+                    var original = previousItem
+                    original.conversationStatus = item.conversationStatus
+                    original.canonicalPublicationID = item.canonicalPublicationID
+                    original.indexedText = item.indexedText
+                    original.sectionMemberships = (previousItem.sectionMemberships ?? [:])
+                        .merging(item.sectionMemberships ?? [:]) { old, _ in old }
+                    item = original
+                } else if preservingExisting, let memberships = item.sectionMemberships {
+                    item.sectionMemberships = (previousItem.sectionMemberships ?? [:]).merging(memberships) { _, new in new }
+                }
+            }
+            if let position = positions[item.id] { updated[position] = item }
             else {
                 positions[item.id] = updated.count
                 updated.append(item)
             }
         }
-        if updated != references {
-            references = updated
-            persist()
+        if !aliases.isEmpty {
+            updated.removeAll { aliases[$0.id] != nil }
+            for (old, canonical) in aliases where savedIDs.remove(old) != nil { savedIDs.insert(canonical) }
+            for index in drafts.indices {
+                if let previousID = drafts[index].referenceID, let canonical = aliases[previousID] {
+                    drafts[index].referenceID = canonical
+                }
+            }
         }
+        let changed = updated != references || projects[index].researchState != previous || !aliases.isEmpty
+        references = updated
+        if changed { persist() }
+    }
+
+    func searchReferences(_ query: String) -> [ReferenceItem] {
+        let words = query.split(whereSeparator: \.isWhitespace)
+        let products = project?.researchState?.competitors ?? [:]
+        return projectReferences.filter { item in
+            let names = item.competitorIDs.compactMap { products[$0]?.name }
+            let haystack = ([item.title, item.excerpt, item.author, item.indexedText ?? ""] + names + (item.matchedTopics ?? []))
+                .joined(separator: " ")
+            return words.allSatisfy { haystack.localizedStandardContains(String($0)) }
+        }
+    }
+
+    func sectionReferences(_ section: ResearchSection) -> [ReferenceItem] {
+        let items = projectReferences.filter { $0.belongs(to: section) }
+        guard let ids = project?.researchState?.sections[section.rawValue]?.publication_ids else { return items }
+        let byID = Dictionary(items.compactMap { item in item.canonicalPublicationID.map { ($0, item) } },
+                              uniquingKeysWith: { first, _ in first })
+        let received = Set(ids)
+        return ids.compactMap { byID[$0] } + items.filter { !received.contains($0.canonicalPublicationID ?? "") }
     }
 
     func setConversationStatus(_ reference: ReferenceItem, status: String) {
@@ -375,19 +506,26 @@ final class WorkspaceStore {
         persist()
     }
 
-    func addTarget(name: String, platform: Platform) {
-        guard let projectID = selectedProjectID else { return }
+    @discardableResult
+    func addTarget(name: String, platform: Platform, isAccount: Bool? = nil) -> Bool {
+        guard let projectID = selectedProjectID else { return false }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, name.count <= 160,
-              watchTargets.filter({ $0.projectID == projectID }).count < 100 else { return }
-        let profile = SocialProfile.resolve(name, platform: platform)
-        guard !watchTargets.contains(where: { $0.projectID == projectID && $0.platform == (profile?.platform ?? platform) && $0.name.caseInsensitiveCompare(name) == .orderedSame }) else { return }
+              watchTargets.filter({ $0.projectID == projectID }).count < 100 else { return false }
+        let profile = isAccount == false ? nil : SocialProfile.resolve(name, platform: platform)
+        if isAccount == true && profile == nil { return false }
+        guard !watchTargets.contains(where: { target in
+            target.projectID == projectID && target.platform == (profile?.platform ?? platform)
+                && (profile == nil
+                    ? target.profileURL == nil && target.name.caseInsensitiveCompare(name) == .orderedSame
+                    : target.profileURL != nil && SocialProfile.handle(target.profileURL) == SocialProfile.handle(profile?.url.absoluteString))
+        }) else { return false }
         let target = WatchTarget(projectID: projectID, name: name, platform: profile?.platform ?? platform, profileURL: profile?.url.absoluteString)
         watchTargets.append(target)
-        invalidateFollowedResearch(projectID)
+        if let index = projects.firstIndex(where: { $0.id == projectID }) { projects[index].followedSourcesChanged = true }
         persist()
-        refreshResearch()
         Task { await cacheSourceAvatar(target.id) }
+        return true
     }
 
     func cacheSourceAvatars() async {
@@ -395,7 +533,7 @@ final class WorkspaceStore {
     }
     private func cacheSourceAvatar(_ id: UUID) async {
         guard let target = watchTargets.first(where: { $0.id == id }), target.avatarData == nil,
-              let profile = SocialProfile.resolve(target.profileURL ?? target.name, platform: target.platform),
+              let url = target.profileURL, let profile = SocialProfile.resolve(url, platform: target.platform),
               let client = try? ResearchClient(), let metadata = try? await client.metadata(profile.url.absoluteString),
               let image = metadata.profile_image, !image.isEmpty,
               let data = try? await ProjectIconAsset.download(image), !Task.isCancelled,
@@ -407,35 +545,29 @@ final class WorkspaceStore {
     }
 
     func removeTarget(_ id: UUID) {
-        guard let target = watchTargets.first(where: { $0.id == id }) else { return }
+        guard let removed = watchTargets.first(where: { $0.id == id }) else { return }
         watchTargets.removeAll { $0.id == id }
         if focusedTargetID == id { focusedTargetID = nil }
-        invalidateFollowedResearch(target.projectID)
+        if let index = projects.firstIndex(where: { $0.id == removed.projectID }) { projects[index].followedSourcesChanged = true }
         persist()
-        if selectedProjectID == target.projectID { refreshResearch() }
-    }
-
-    private func invalidateFollowedResearch(_ projectID: UUID) {
-        if let index = projects.firstIndex(where: { $0.id == projectID }) {
-            projects[index].remoteResearchID = nil
-        }
     }
 
     func references(for target: WatchTarget) -> [ReferenceItem] {
         projectReferences.filter { item in
             guard item.platform == target.platform else { return false }
             if target.profileURL != nil {
-                let expected = target.displayName.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).lowercased()
-                let author = item.author.trimmingCharacters(in: CharacterSet(charactersIn: "@ ")).lowercased()
+                guard let expected = SocialProfile.handle(target.profileURL) else { return false }
+                let author = item.author.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "@ "))
+                    .replacingOccurrences(of: "^u/", with: "", options: .regularExpression)
                 let url = URL(string: item.sourceURL ?? "")
                 let components = url?.path.split(separator: "/").map(String.init) ?? []
                 let host = url?.host?.replacingOccurrences(of: "www.", with: "") ?? ""
                 let accountInURL = (target.platform == .x && ["x.com", "twitter.com"].contains(host))
                     || (target.platform == .tiktok && host == "tiktok.com")
                 let pathHandle = components.first?.trimmingCharacters(in: CharacterSet(charactersIn: "@")).lowercased()
-                return author == expected || (accountInURL && pathHandle == expected)
+                return (accountInURL ? pathHandle ?? author : author) == expected
             }
-            let text = ([item.title, item.excerpt] + (item.matchedTopics ?? [])).joined(separator: " ").lowercased()
+            let text = ([item.title, item.excerpt, item.indexedText ?? ""] + (item.matchedTopics ?? [])).joined(separator: " ").lowercased()
             let words = target.name.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber })
             let tokens = Set(text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }))
             return !words.isEmpty && words.allSatisfy { tokens.contains($0) }

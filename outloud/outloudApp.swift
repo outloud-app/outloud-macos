@@ -58,7 +58,7 @@ struct outloudApp: App {
                     .keyboardShortcut(",", modifiers: .command).disabled(hasProject != true)
             }
             CommandGroup(replacing: .help) {
-                Button("Outloud Help") { NSWorkspace.shared.open(URL(string: "mailto:support@tryoutloud.xyz?subject=Outloud%20help")!) }
+                Button("Outloud Help") { NSWorkspace.shared.open(SupportLinks.help) }
                 Button("About Outloud") { NSApp.orderFrontStandardAboutPanel(nil) }
             }
             CommandGroup(after: .newItem) {

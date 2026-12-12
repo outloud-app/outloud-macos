@@ -445,11 +445,13 @@ struct ProjectForm: View {
     }
     private func saveProject() {
         guard validDetails, !readingMetadata else { return }
-        if existingProject == nil { ProjectWindowMorph.prepareWorkspace() }
         if let project = existingProject {
             store.updateBrief(id: project.id, name: name, description: description, audience: audience, website: normalizedWebsite, color: color, platform: productPlatform, status: launchStatus, keywords: ResearchKeywords.parse(keywords), competitors: CompetitorNames.parse(competitors), iconURL: iconURL, iconData: iconData)
         } else {
-            store.addProject(name: name, description: description, audience: audience, website: normalizedWebsite, color: color, platform: productPlatform, status: launchStatus, keywords: ResearchKeywords.parse(keywords), competitors: CompetitorNames.parse(competitors), iconURL: iconURL, iconData: iconData)
+            if !store.addProject(name: name, description: description, audience: audience, website: normalizedWebsite, color: color, platform: productPlatform, status: launchStatus, keywords: ResearchKeywords.parse(keywords), competitors: CompetitorNames.parse(competitors), iconURL: iconURL, iconData: iconData, prepareWorkspace: true) {
+                metadataError = store.persistenceError
+            }
+            return
         }
         SetupFeedback.complete()
         if let onClose { onClose() } else { dismiss() }
@@ -710,59 +712,73 @@ struct BrandColorPicker: View {
 }
 
 struct WorkspaceSettings: View {
-    var onClose: (() -> Void)? = nil
+    @Environment(\.dismiss) private var dismiss
     @AppStorage("setupSound") private var setupSound = true
     @AppStorage("setupHaptics") private var setupHaptics = true
+    @AppStorage("researchModel") private var modelID = ""
     @State private var section = "General"
-    private let sections = [("General", "slider.horizontal.3"), ("Research", "sparkle.magnifyingglass"), ("About & Support", "info.circle")]
+    @State private var registry: ResearchClient.ModelRegistry?
+    @State private var modelUnavailable = false
+    private let sections = ["General", "Research", "About & Support"]
+
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                if let onClose {
-                    Button(action: onClose) { Label("Back to project", systemImage: "chevron.left") }
-                        .buttonStyle(.plain).font(AppFont.ui(12)).foregroundStyle(Palette.secondary).padding(.bottom, 12)
-                }
-                Text("Settings").font(AppFont.ui(21, weight: .semibold)).padding(.bottom, 24)
-                ForEach(sections, id: \.0) { item in
-                    Button { withAnimation(.easeInOut(duration: 0.18)) { section = item.0 } } label: {
-                        Label(item.0, systemImage: item.1).font(AppFont.ui(13, weight: .medium))
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(11)
-                            .background(section == item.0 ? Color.black.opacity(0.065) : .clear, in: RoundedRectangle(cornerRadius: 10))
-                    }.buttonStyle(.plain)
-                }
+        VStack(alignment: .leading, spacing: 15) {
+            HStack {
+                Text("Settings").font(AppFont.ui(21, weight: .semibold)).tracking(-0.4)
                 Spacer()
-            }.padding(22).frame(width: 254).background(Color(hex: 0xEDEAE5))
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            Picker("Settings section", selection: $section) {
+                ForEach(sections, id: \.self) { Text($0).tag($0) }
+            }.pickerStyle(.segmented).labelsHidden()
+            Divider()
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
-                    Text(section).font(AppFont.ui(25, weight: .semibold))
-                    if section == "General" {
-                        VStack(alignment: .leading, spacing: 20) {
-                            HStack {
-                                Text("Project opening sound")
-                                Spacer()
-                                Toggle("Project opening sound", isOn: $setupSound).labelsHidden()
-                            }
-                            Divider()
-                            HStack {
-                                Text("Trackpad feedback")
-                                Spacer()
-                                Toggle("Trackpad feedback", isOn: $setupHaptics).labelsHidden()
-                            }
-                        }.toggleStyle(.switch).tint(Color(hex: 0x645675))
-                            .padding(22).background(.black.opacity(0.025), in: RoundedRectangle(cornerRadius: 15))
-                        Text("Feedback follows your Mac’s sound and accessibility settings.")
-                            .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
-                    } else if section == "Research" {
+                Group {
+                    switch section {
+                    case "General":
                         VStack(alignment: .leading, spacing: 14) {
-                            Text("Research is specific to each project.").font(AppFont.ui(15, weight: .medium))
-                            Text("Open About → Research in your project to edit keywords and competitors. Follow accounts and topics from the Sources section.")
-                                .font(AppFont.ui(13)).foregroundStyle(Palette.secondary).lineSpacing(5)
-                        }.padding(22).background(.black.opacity(0.025), in: RoundedRectangle(cornerRadius: 15))
-                    } else { AppInformationView() }
-                    Spacer(minLength: 20)
-                }.padding(32).frame(maxWidth: .infinity, alignment: .leading)
-            }.background(Palette.background)
-        }.foregroundStyle(Palette.text).preferredColorScheme(.light).frame(minWidth: 700, minHeight: 460)
+                            Toggle("Project opening sound", isOn: $setupSound)
+                            Divider()
+                            Toggle("Trackpad feedback", isOn: $setupHaptics)
+                        }.toggleStyle(.switch)
+                    case "Research": researchSettings
+                    default: AppInformationView()
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
+            }
+        }.font(AppFont.ui(13))
+            .padding(20).frame(width: 475, height: 275)
+            .background { NativePanelSurface() }
+            .task(id: section) {
+                guard section == "Research", registry == nil else { return }
+                do {
+                    registry = try await ResearchClient().researchModels()
+                    modelUnavailable = false
+                } catch {
+                    if !Task.isCancelled { modelUnavailable = true }
+                }
+            }
+    }
+
+    private var researchSettings: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let registry {
+                Picker("Research model", selection: $modelID) {
+                    Text("Automatic · server default").tag("")
+                    ForEach(registry.models) { option in
+                        Text(option.free ? option.label + " · Free" : option.label).tag(option.id)
+                    }
+                    if !modelID.isEmpty && !registry.models.contains(where: { $0.id == modelID }) {
+                        Text("Previous model is unavailable").tag(modelID)
+                    }
+                }
+            } else {
+                Label(modelUnavailable ? "Research models are temporarily unavailable" : "Loading approved models",
+                      systemImage: "sparkle.magnifyingglass")
+            }
+            Text("Your choice applies to the next research session. Model choice can affect credits, speed and quality. Costs depend on pricing and usage.")
+                .font(AppFont.ui(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
 
@@ -773,8 +789,8 @@ struct AppInformationView: View {
             Text("Version \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—") · Build \(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—")")
                 .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
             Divider()
-            Link("Contact support", destination: URL(string: "mailto:support@tryoutloud.xyz")!)
-            Link("Send feedback", destination: URL(string: "mailto:support@tryoutloud.xyz?subject=Outloud%20feedback")!)
+            Link("Contact support", destination: SupportLinks.contact)
+            Link("Send feedback", destination: SupportLinks.feedback)
             #if DEBUG
             Text("Development build · Automatic updates are off.").font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
             #else
@@ -789,20 +805,31 @@ struct FollowingForm: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var platform: Platform = .x
+    @State private var isAccount = true
+    @State private var error: String?
+
     var body: some View {
-        SheetFrame(title: "Keep something in view.", subtitle: "Save a creator, competitor, or topic. Automatic monitoring will follow in a later build.") {
-            FormInput(label: "Account or topic", placeholder: "@creator, a product name, or a topic", text: $name)
+        SheetFrame(title: "Add source", subtitle: "Find matching original posts in this project’s research.") {
+            Picker("Source type", selection: $isAccount) {
+                Text("Account").tag(true)
+                Text("Topic").tag(false)
+            }.pickerStyle(.segmented)
+            FormInput(label: isAccount ? "Profile link or handle" : "Topic", placeholder: isAccount ? "@creator or public profile URL" : "What would you like to follow?", text: $name)
             Picker("Platform", selection: $platform) {
-                ForEach(Platform.allCases) { Text($0.rawValue).tag($0) }
+                ForEach(Platform.allCases.filter { !isAccount || $0 != .web }) { Text($0.rawValue).tag($0) }
             }
+            if let error { Text(error).font(AppFont.ui(12)).foregroundStyle(.orange) }
             HStack {
                 Button("Cancel") { dismiss() }.buttonStyle(AppButtonStyle()).keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Add to watchlist") {
-                    store.addTarget(name: name.trimmingCharacters(in: .whitespacesAndNewlines), platform: platform)
-                    dismiss()
-                }.buttonStyle(AppButtonStyle(primary: true)).disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                Button("Add source") {
+                    if store.addTarget(name: name, platform: platform, isAccount: isAccount) { dismiss() }
+                    else { error = "Check the source or choose one you haven’t already added." }
+                }.buttonStyle(AppButtonStyle(primary: true))
+                    .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
+        .onChange(of: isAccount) { _, account in if account && platform == .web { platform = .x } }
+        .onChange(of: name) { _, _ in error = nil }
     }
 }

@@ -15,7 +15,8 @@ struct ContentView: View {
         #if DEBUG
         let previewing = ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_PATH"] != nil
             && ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_REAL_DATA"] != "1"
-        let workspace = WorkspaceStore(inMemory: previewing)
+        let storage = ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_WORKSPACE_PATH"].map { URL(fileURLWithPath: $0) }
+        let workspace = WorkspaceStore(inMemory: previewing, storageURL: storage)
         let page = ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_PAGE"]
         if previewing, !workspace.projects.isEmpty { workspace.projects[0].name = "Habit Tracker"; workspace.area = .workspace }
         if previewing, page == "studio" || page == "editor" {
@@ -72,7 +73,9 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            if store.showProjectForm {
+            if store.preparingProjectID != nil {
+                ProjectPreparationView(store: store)
+            } else if store.showProjectForm {
                 ProjectForm(store: store, expansion: projectExpansion, onClose: { store.showProjectForm = false })
             } else if store.area == .projects { ProjectWelcomeView(store: store, expansion: projectExpansion) }
             else { workspace }
@@ -97,16 +100,20 @@ struct ContentView: View {
         .background { if store.showProjectForm { Palette.background.ignoresSafeArea() } }
         .modifier(WorkspaceWindowBackground(showingStarter: store.area == .projects && !store.showProjectForm))
         .foregroundStyle(Palette.text)
-        .preferredColorScheme(store.area == .projects && !store.showProjectForm ? nil : .light)
-        .background(WorkspaceWindowMode(choosing: store.area == .projects || store.showProjectForm, creating: store.showProjectForm))
-        .focusedSceneValue(\.outloudHasProject, store.area != .projects && !store.showProjectForm)
+        .preferredColorScheme((store.area == .projects && !store.showProjectForm) || store.preparingProjectID != nil ? nil : .light)
+        .background(WorkspaceWindowMode(choosing: store.area == .projects || store.showProjectForm || store.preparingProjectID != nil,
+                                        creating: store.showProjectForm, preparing: store.preparingProjectID != nil))
+        .focusedSceneValue(\.outloudHasProject, store.area != .projects && !store.showProjectForm && store.preparingProjectID == nil)
+        .onChange(of: store.preparingProjectID) { previous, next in
+            if previous != nil, next == nil, store.isHydrating { SetupFeedback.complete() }
+        }
         .onReceive(NotificationCenter.default.publisher(for: .outloudCloseProject)) { _ in store.closeProject() }
         .onReceive(NotificationCenter.default.publisher(for: .outloudShowSettings)) { _ in
-            guard store.area != .projects, !store.showProjectForm else { return }
+            guard store.area != .projects, !store.showProjectForm, store.preparingProjectID == nil else { return }
             withAnimation(.easeInOut(duration: 0.2)) { store.showSettings = true }
         }
         .onReceive(NotificationCenter.default.publisher(for: .outloudWorkspaceAction)) { note in
-            guard store.area != .projects, !store.showProjectForm, let action = note.object as? String else { return }
+            guard store.area != .projects, !store.showProjectForm, store.preparingProjectID == nil, let action = note.object as? String else { return }
             switch action {
             case "home": store.showProjectBrief = false; store.selectedReference = nil; store.area = .home
             case "search": store.showGlobalSearch = true
@@ -125,9 +132,6 @@ struct ContentView: View {
             workspaceToolbar
                 .animation(reduceMotion ? nil : .timingCurve(0.22, 0.68, 0.2, 1, duration: 0.48), value: workspaceFullScreen)
                 .zIndex(5)
-            if store.showSettings {
-                WorkspaceSettings(onClose: { withAnimation(.easeInOut(duration: 0.2)) { store.showSettings = false } })
-            } else {
             HStack(spacing: 0) {
             WorkspaceSidebar(store: store, collapsed: $sidebarCollapsed, menuOpen: $projectMenuOpen)
                 .frame(width: sidebarCollapsed ? 76 : 254)
@@ -138,8 +142,8 @@ struct ContentView: View {
                         ProjectAboutView(store: store, project: project).id(project.id)
                     } else if let reference = store.selectedReference {
                         ReferenceDetail(store: store, reference: reference)
-                    } else if store.area == .home && ProjectWindowMorph.isTransitioning {
-                        Palette.background
+                    } else if store.isHydrating {
+                        NativeResearchSkeleton()
                     } else if store.area == .home || showingDiscover {
                         ResearchDiscoverView(store: store)
                     } else if store.area == .projects {
@@ -157,9 +161,10 @@ struct ContentView: View {
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
                     .id(workspaceContentID)
-                    .transition(workspaceContentTransition)
+                    .transition(store.isHydrating ? .opacity : workspaceContentTransition)
                 }
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: workspaceContentID)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.22), value: store.isHydrating)
                 if let error = store.persistenceError {
                     Text(error).font(AppFont.ui(11)).foregroundStyle(.orange)
                         .padding(10).frame(maxWidth: .infinity, alignment: .leading).background(Palette.surface)
@@ -170,7 +175,6 @@ struct ContentView: View {
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color(hex: 0xD8D5CB).opacity(0.55)))
                 .shadow(color: .black.opacity(0.035), radius: 5, x: 0, y: 2)
                 .padding([.trailing, .bottom], 8)
-            }
             }
         }
         .overlay(alignment: .topLeading) {
@@ -201,7 +205,7 @@ struct ContentView: View {
         .font(AppFont.ui(12)).tint(Palette.mint).preferredColorScheme(.light)
         .frame(minWidth: 1180, minHeight: 740)
         .ignoresSafeArea(.container, edges: .top)
-        .task { if store.project != nil { store.refreshResearch() } }
+        .sheet(isPresented: $store.showSettings) { WorkspaceSettings().presentationBackground(.clear) }
         .sheet(isPresented: $store.showImportForm) { ImportReferenceForm(store: store) }
         .sheet(isPresented: $store.showDraftForm) { NewDraftForm(store: store) }
         .sheet(isPresented: $store.showFollowingForm) { FollowingForm(store: store) }
@@ -212,12 +216,12 @@ struct ContentView: View {
                         .onTapGesture { store.showGlobalSearch = false }
                     GlobalSearchView(store: store, onDismiss: { store.showGlobalSearch = false })
                         .clipShape(RoundedRectangle(cornerRadius: 18))
-                        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Palette.border))
+                        .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(.primary.opacity(0.13)))
                         .shadow(color: .black.opacity(0.16), radius: 30, y: 12)
                 }.transition(.opacity)
             }
         }
-        .animation(.easeInOut(duration: 0.18), value: store.showGlobalSearch)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: store.showGlobalSearch)
     }
 
     private var showingDiscover: Bool {
@@ -231,7 +235,7 @@ struct ContentView: View {
     }
 
     private var workspaceContentID: String {
-        if store.area == .home && ProjectWindowMorph.isTransitioning { return "opening-workspace" }
+        if store.isHydrating { return "opening-workspace" }
         if !store.showProjectBrief && store.selectedReference == nil && (store.area == .home || showingDiscover) {
             return "research-feed"
         }
@@ -347,48 +351,43 @@ struct WorkspaceSidebar: View {
                 navigationRow(.studio)
                 sectionLabel("Sources").padding(.top, 25)
                 row("Following", symbol: "dot.radiowaves.left.and.right", selected: !store.showProjectBrief && store.area == .workspace && store.page == .following) { store.navigate(.following) }
-                ForEach(store.projectTargets) { target in
-                    Button { store.navigate(.following); store.focusedTargetID = target.id } label: {
-                        HStack(spacing: 9) {
-                            SourceAvatar(target: target, size: 22)
-                            if !collapsed { Text(target.displayName).font(AppFont.ui(13, weight: .medium)).lineLimit(1); Spacer(minLength: 0) }
-                        }.foregroundStyle(Color(hex: 0x514D58)).padding(.horizontal, 10).frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading).frame(height: 37)
-                    }.buttonStyle(.plain).help(target.displayName)
-                        .contextMenu { Button("Remove source", role: .destructive) { store.removeTarget(target.id) } }
-                }
-                row("Add account or topic", symbol: "plus", selected: false) { store.showFollowingForm = true }
+
             }.padding(.horizontal, 12)
             }
             Spacer(minLength: 25)
             VStack(spacing: 4) {
-                Link(destination: URL(string: "mailto:support@tryoutloud.xyz?subject=Outloud%20feedback")!) {
+                Link(destination: SupportLinks.feedback) {
                     rowLabel("Give feedback", symbol: "bubble.left", selected: false)
                 }.buttonStyle(.plain).help("Give feedback")
                 Button { quickSettingsOpen.toggle() } label: {
                     rowLabel("Settings", symbol: "gearshape", selected: false)
                 }.buttonStyle(.plain).help("Settings")
                     .popover(isPresented: $quickSettingsOpen, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 6) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Button {
                                 quickSettingsOpen = false
-                                withAnimation(.easeInOut(duration: 0.2)) { store.showSettings = true }
+                                store.showSettings = true
                             } label: {
-                                HStack { Label("Settings", systemImage: "gearshape"); Spacer(); Text("⌘,").foregroundStyle(.secondary) }
-                                    .padding(10).contentShape(Rectangle())
-                            }.buttonStyle(.plain)
-                            Divider().padding(.horizontal, 10)
-                            Toggle("Project opening sound", isOn: $quickSound).padding(10)
-                            Toggle("Trackpad feedback", isOn: $quickHaptics).padding(10)
-                            Divider().padding(.horizontal, 10)
-                            Link(destination: URL(string: "mailto:support@tryoutloud.xyz")!) {
-                                Label("Contact support", systemImage: "questionmark.circle").padding(10)
-                            }.buttonStyle(.plain)
-                            Button { NSApp.orderFrontStandardAboutPanel(nil) } label: {
-                                Label("About Outloud", systemImage: "info.circle").padding(10)
-                            }.buttonStyle(.plain)
-                        }.font(AppFont.ui(13)).foregroundStyle(Palette.text)
-                            .toggleStyle(.switch).tint(Color(hex: 0x645675))
-                            .padding(8).frame(width: 265).background(Palette.background).preferredColorScheme(.light)
+                                quickRow("Settings", symbol: "gearshape", shortcut: "⌘,")
+                            }.buttonStyle(QuickSettingsRowStyle())
+                            Divider().padding(.vertical, 4)
+                            Toggle("Project opening sound", isOn: $quickSound)
+                                .padding(.horizontal, 9).padding(.vertical, 3)
+                            Toggle("Trackpad feedback", isOn: $quickHaptics)
+                                .padding(.horizontal, 9).padding(.vertical, 3)
+                            Divider().padding(.vertical, 4)
+                            Link(destination: SupportLinks.contact) {
+                                quickRow("Contact support", symbol: "questionmark.circle")
+                            }.buttonStyle(QuickSettingsRowStyle())
+                            Button {
+                                quickSettingsOpen = false
+                                NSApp.orderFrontStandardAboutPanel(nil)
+                            } label: {
+                                quickRow("About Outloud", symbol: "info.circle")
+                            }.buttonStyle(QuickSettingsRowStyle())
+                        }.font(AppFont.ui(12)).foregroundStyle(Palette.text)
+                            .toggleStyle(.switch).tint(Palette.mint).padding(8).frame(width: 248)
+                            .background { NativePanelSurface() }
                     }
                     .onAppear {
                         #if DEBUG
@@ -430,6 +429,32 @@ struct WorkspaceSidebar: View {
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Color.white.opacity(0.85) : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 9))
             .animation(.easeInOut(duration: 0.18), value: selected)
+    }
+}
+
+private func quickRow(_ title: String, symbol: String, shortcut: String? = nil) -> some View {
+    HStack(spacing: 10) {
+        Image(systemName: symbol).frame(width: 17).foregroundStyle(Palette.secondary)
+        Text(title)
+        Spacer()
+        if let shortcut { Text(shortcut).foregroundStyle(Palette.muted) }
+    }.padding(.horizontal, 9).padding(.vertical, 7)
+}
+
+private struct QuickSettingsRowStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        QuickSettingsHighlight(pressed: configuration.isPressed) { configuration.label }
+    }
+}
+
+private struct QuickSettingsHighlight<Content: View>: View {
+    let pressed: Bool
+    @ViewBuilder var content: Content
+    @State private var hovered = false
+    var body: some View {
+        content.background(.primary.opacity(pressed ? 0.10 : hovered ? 0.055 : 0),
+                           in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle()).onHover { hovered = $0 }
     }
 }
 

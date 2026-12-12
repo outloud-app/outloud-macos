@@ -280,6 +280,7 @@ struct WorkspaceChecks {
         do { _ = try ProjectIconAsset.pngData(Data(repeating: 0, count: 10_000_001)); preconditionFailure("Oversized images must be rejected") } catch IconImportError.tooLarge { }
         deletionReload.editResearchKeywords()
         precondition(deletionReload.showProjectBrief && deletionReload.aboutSection == "Research")
+        try checkVersionedDelivery(at: directory.appendingPathComponent("versioned.json"))
         print("Edit checks passed: dirty-state comparison, legacy Spotify-style profiles, changed-field validation, focused research navigation and icon size/aspect checks.")
         print("Project icon checks passed: image import, local persistence, removal, custom overrides and no research restart for icon edits.")
         print("Product metadata checks passed: publisher descriptions, optional icons, persisted project icons, actionable link errors.")
@@ -288,4 +289,59 @@ struct WorkspaceChecks {
         print("Research mapping checks passed: locked/unsafe sources rejected, lane routing, actual media, saved-reference retention, project isolation.")
         print("Workspace checks passed: project isolation, imports, saves, edits, watchlists, restart persistence, deletion, corrupt-file preservation.")
     }
+
+    @MainActor private static func checkVersionedDelivery(at file: URL) throws {
+        let store = WorkspaceStore(storageURL: file)
+        let project = Project(name: "Stockroom", description: "Inventory research for small stores.", audience: "Store owners", website: "")
+        store.projects = [project]
+        store.selectedProjectID = project.id
+        let legacy = try JSONDecoder().decode(ResearchWorkspaceReply.self, from: Data(#"""
+        {"id":"workspace123","results":{"discover":[
+          {"id":"old1","platform":"X","kind":"Post","title":"A new barcode scanner","summary":"Firsthand observations","author":"builder","url":"https://twitter.com/builder/status/10921328514","competitor":true},
+          {"id":"old2","platform":"X","kind":"Post","title":"A new barcode scanner","summary":"Firsthand observations","author":"builder","url":"https://x.com/builder/status/10921328514/","competitor":true}
+        ],"conversations":[]}}
+        """#.utf8))
+        store.applyResearch(legacy, to: project.id)
+        store.toggleSaved(store.projectReferences[0])
+        let draftID = store.createDraft(title: "Keep this draft", format: .xPost, reference: store.projectReferences[1])
+        let versioned = try JSONDecoder().decode(ResearchWorkspaceReply.self, from: Data(#"""
+        {"id":"workspace123","results":{"delivery":{"version":1,
+         "sections":{
+          "competitors":{"status":"finished","completion_seconds":3,"publication_ids":["text","video"]},
+          "conversations":{"status":"partial","completion_seconds":4,"publication_ids":["text","indexed"]},
+          "for_you":{"status":"finished","completion_seconds":2,"publication_ids":["video","image"]}},
+         "competitors":{"business":{"id":"business","product_name":"InventoryKit","title":"A stock counter"}},
+         "competitor_targets":[{"id":"supplied-1","competitor_id":"business","input":"InventoryKit","status":"collected"}],
+         "publications":{
+          "text":{"id":"text","platform":"X","url":"https://x.com/builder/status/10921328514/","original":{"kind":"Post","title":"New barcode scanner","summary":"We launched a streamlined barcode scanner","author":"builder"},
+             "sections":{"conversations":{"retrieval_status":"verified_original","ranking":null},"competitors":{"retrieval_status":"verified_original","ranking":{"score":8,"reason":"Founding team release"},"attribution":[{"competitor_id":"business","publisher_role":"founder","attribution_evidence":["https://example.com/team"]}]}}},
+          "video":{"id":"video","platform":"TikTok","url":"https://www.tiktok.com/@builder/video/1234567890987654321/","original":{"kind":"Video","title":"A live demo","author":"builder"},
+             "sections":{"for_you":{"retrieval_status":"verified_original"},"competitors":{"retrieval_status":"verified_original"}}},
+          "image":{"id":"image","platform":"Instagram","url":"https://www.instagram.com/p/testimage/","original":{"kind":"Image","title":"A still image","author":"builder"},
+             "sections":{"for_you":{"retrieval_status":"verified_original"}}},
+          "indexed":{"id":"indexed","platform":"Reddit","url":"https://www.reddit.com/r/tools/comments/ab987/sample/","indexed":{"title":"Count items","excerpt":"Spreadsheet alternatives discussed here"},
+             "sections":{"conversations":{"retrieval_status":"indexed_only"}}}
+        }}}}
+        """#.utf8))
+        store.applyResearch(versioned, to: project.id)
+        let reopened = WorkspaceStore(storageURL: file)
+        reopened.selectProject(project.id)
+        precondition(reopened.researchingProjectID == nil)
+        precondition(reopened.sectionReferences(.competitors).map(\.canonicalPublicationID) == ["text", "video"])
+        precondition(reopened.sectionReferences(.conversations).map(\.canonicalPublicationID) == ["text", "indexed"])
+        precondition(reopened.sectionReferences(.forYou).map(\.canonicalPublicationID) == ["video"])
+        let saved = reopened.savedReferences[0]
+        precondition(saved.id.hasSuffix(":old1") && saved.belongs(to: .conversations) && saved.belongs(to: .competitors))
+        precondition(reopened.projectDrafts.first(where: { $0.id == draftID })?.referenceID == saved.id)
+        precondition(reopened.projectReferences.filter { $0.platform == .x }.count == 1)
+        precondition(reopened.searchReferences("barcode InventoryKit").map(\.id) == [saved.id])
+        precondition(reopened.searchReferences("spreadsheet").first?.isIndexedOnly == true)
+        precondition(saved.sectionMemberships?["competitors"]?.attribution?.first?.publisher_role == "founder")
+        precondition(reopened.addTarget(name: "nutrition tracking", platform: .x, isAccount: false))
+        precondition(reopened.researchingProjectID == nil)
+        precondition(SupportLinks.contact.path == "wirebuilds@icloud.com")
+        precondition(URLComponents(url: SupportLinks.feedback, resolvingAgainstBaseURL: false)?.queryItems?.first?.value == "Outloud feedback")
+        print("Versioned checks passed: canonical migration, saves and draft references, explicit memberships, ranked order, indexed search, supplied competitors and founder attribution.")
+    }
+
 }

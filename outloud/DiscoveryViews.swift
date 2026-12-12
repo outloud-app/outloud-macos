@@ -2,7 +2,7 @@ import SwiftUI
 import ImageIO
 
 @MainActor
-private final class ReferenceThumbnailCache {
+final class ReferenceThumbnailCache {
     static let shared = ReferenceThumbnailCache()
     private let images = NSCache<NSString, NSImage>()
     private var pending: [String: Task<NSImage?, Never>] = [:]

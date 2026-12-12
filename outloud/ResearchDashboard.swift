@@ -101,48 +101,6 @@ private struct ResearchEmpty: View {
     }
 }
 
-private struct MatchTierLabel: View {
-    let tier: ResearchMatchTier?
-    var dark = false
-
-    var body: some View {
-        Text(tier?.label ?? "Tier unavailable")
-            .font(AppFont.ui(11, weight: .semibold))
-            .lineLimit(1)
-            .padding(.horizontal, 7).padding(.vertical, 4)
-            .foregroundStyle(dark ? .white : feedInk)
-            .background(dark ? .black.opacity(0.66) : feedChip, in: Capsule())
-    }
-}
-
-private struct LaneCoverage: View {
-    let items: [ReferenceItem]
-    let researching: Bool
-    private let minimum = 15
-
-    var body: some View {
-        let counts = ResearchMatchTier.allCases.map { tier in items.filter { $0.matchTier == tier }.count }
-        let total = counts.reduce(0, +)
-        let breakdown = zip(ResearchMatchTier.allCases, counts).map { "\($0.0.label) \($0.1)" }.joined(separator: ", ")
-        VStack(alignment: .leading, spacing: 6) {
-            Text(breakdown).font(AppFont.ui(12, weight: .semibold)).foregroundStyle(feedInk)
-            ProgressView(value: Double(min(total, minimum)), total: Double(minimum))
-                .frame(maxWidth: 200)
-                .accessibilityLabel("Coverage toward 15 checked matches")
-                .accessibilityValue("\(total) matches")
-            if !researching && total < minimum {
-                Text(total == 0 ? "No tiered matches yet. The target is 15."
-                                  : "\(total) of 15 checked matches found so far.")
-                    .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
-            }
-            if total < items.count {
-                Text("\(items.count - total) earlier posts have no recorded tier.")
-                    .font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
 private struct FeedMetrics: View {
     let item: ReferenceItem
     var body: some View {
@@ -188,7 +146,6 @@ struct ResearchFeedTile: View {
                             .background(.black.opacity(0.66), in: Capsule())
                     }
                     Spacer(minLength: 0)
-                    MatchTierLabel(tier: item.matchTier, dark: visual)
                     if store.savedIDs.contains(item.id) {
                         Image(systemName: "bookmark.fill").font(.system(size: 11)).padding(7).background(.white.opacity(0.94), in: Circle()).foregroundStyle(feedInk)
                     }
@@ -247,11 +204,14 @@ struct ConversationFeedCard: View {
                 PlatformBadge(platform: item.platform, size: 21)
                 Text(item.platform.rawValue).font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
                 if item.retrievedFromResearch == true {
-                    Text(item.createdAt, format: .dateTime.month(.abbreviated).day())
-                        .font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
+                    if item.isIndexedOnly {
+                        Text("Indexed").font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
+                    } else if item.createdAt != .distantPast {
+                        Text(item.createdAt, format: .dateTime.month(.abbreviated).day())
+                            .font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
+                    }
                 }
                 Spacer()
-                MatchTierLabel(tier: item.matchTier)
                 Button { store.toggleSaved(item) } label: { Image(systemName: store.savedIDs.contains(item.id) ? "bookmark.fill" : "bookmark") }
                     .buttonStyle(.plain).help("Save conversation")
             }
@@ -278,8 +238,8 @@ private struct HomeResearchSections: View {
 
     static func populatedSections(store: WorkspaceStore, references: [ReferenceItem]) -> [(String, [ReferenceItem])] {
         [
-            ("Conversations", references.filter { $0.category == "Conversation" && $0.conversationStatus != "dismissed" }),
-            ("Competitors", references.filter { $0.isCompetitor && $0.category != "Conversation" }),
+            ("Conversations", store.sectionReferences(.conversations).filter { item in references.contains(where: { $0.id == item.id }) && item.conversationStatus != "dismissed" }),
+            ("Competitors", store.sectionReferences(.competitors).filter { item in references.contains(where: { $0.id == item.id }) }),
             ("Recently saved", references.filter { store.savedIDs.contains($0.id) })
         ].filter { !$0.1.isEmpty }
     }
@@ -330,7 +290,7 @@ private struct HomeResearchSections: View {
     }
 
     @ViewBuilder private func card(_ item: ReferenceItem, interactive: Bool) -> some View {
-        if item.category == "Conversation" {
+        if item.belongs(to: .conversations) && !item.belongs(to: .competitors) {
             ConversationFeedCard(store: store, item: item).onTapGesture {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) {
                     store.navigate(.conversations)
@@ -382,13 +342,7 @@ struct ResearchDiscoverView: View {
     @State private var platform = "All platforms"
     @State private var sort = "Research order"
     private var laneItems: [ReferenceItem] {
-        store.projectReferences.filter { item in
-            guard item.category != "Conversation", item.isCompetitor == (lane == "Competitors") else { return false }
-            if lane == "Competitors" { return true }
-            return item.platform == .instagram || item.platform == .tiktok
-                || (item.platform == .x && ["Image", "Video"].contains(item.category)
-                    && (item.thumbnailURL != nil || item.videoURL != nil))
-        }
+        store.sectionReferences(lane == "Competitors" ? .competitors : .forYou)
     }
 
     private var items: [ReferenceItem] {
@@ -473,7 +427,6 @@ struct ResearchDiscoverView: View {
                         }.transition(headingTransition)
                     }
                     NativeResearchStatus(store: store).padding(.horizontal, -28)
-                    LaneCoverage(items: laneItems, researching: store.isResearching)
                     Group {
                         if visibleItems.isEmpty && store.isResearching {
                             ResearchSkeletonGrid(columns: geometry.size.width > 1040 ? 5 : 4, count: 8)
@@ -481,7 +434,7 @@ struct ResearchDiscoverView: View {
                             if !isHome || homeSections.isEmpty {
                                 let filtered = !isHome && platform != "All platforms"
                                 ResearchEmpty(message: filtered ? "No references match these filters"
-                                    : self.lane == "Competitors" ? "No checked competitor posts yet" : "No checked references yet")
+                                    : self.lane == "Competitors" ? "No competitor posts yet" : "No references yet")
                                     .frame(minHeight: max(0, geometry.size.height - 190))
                             }
                         } else {
@@ -558,7 +511,7 @@ struct ConversationsView: View {
     @State private var status = "All"
     @State private var pastWeek = false
     private var laneItems: [ReferenceItem] {
-        store.projectReferences.filter { $0.category == "Conversation" && !$0.isCompetitor }
+        store.sectionReferences(.conversations)
     }
     private var items: [ReferenceItem] {
         let cutoff = Calendar.current.date(byAdding: .day, value: -7, to: Date()) ?? .distantPast
@@ -566,7 +519,7 @@ struct ConversationsView: View {
             (!pastWeek || $0.createdAt >= cutoff) && matchesResearchTopic($0, store.researchTopic)
                 && (platform == "All platforms" || $0.platform.rawValue == platform)
                 && ((status == "All" && $0.conversationStatus != "dismissed") || (status == "New" && ($0.conversationStatus ?? "new") == "new") || (status == "Leads" && $0.conversationStatus == "lead"))
-        }.sorted { $0.createdAt > $1.createdAt }
+        }
     }
     var body: some View {
         let visibleItems = items
@@ -577,13 +530,12 @@ struct ConversationsView: View {
             }
             ResearchTopicBar(store: store, platform: $platform, status: $status, pastWeek: $pastWeek).padding(.bottom, 8)
             NativeResearchStatus(store: store)
-            LaneCoverage(items: laneItems, researching: store.isResearching).padding(.horizontal, 28).padding(.bottom, 12)
             if visibleItems.isEmpty && store.isResearching {
                 NativeResearchSkeleton(conversations: true)
             } else if visibleItems.isEmpty {
                 let filtered = platform != "All platforms" || !store.researchTopic.isEmpty || status != "All"
                 ResearchEmpty(message: pastWeek ? "No conversations from the past week"
-                    : filtered ? "No conversations match these filters" : "No checked conversations yet")
+                    : filtered ? "No conversations match these filters" : "No conversations yet")
                     .padding(.horizontal, 28)
                     .frame(maxHeight: .infinity)
             } else {
@@ -607,7 +559,6 @@ struct ConversationsView: View {
                                 HStack(spacing: 9) {
                                     PlatformBadge(platform: selected.platform, size: 27)
                                     Text(selected.author).font(AppFont.ui(13, weight: .medium))
-                                    MatchTierLabel(tier: selected.matchTier)
                                     Spacer()
                                     Button { store.toggleSaved(selected) } label: { Label(store.savedIDs.contains(selected.id) ? "Saved" : "Save", systemImage: "bookmark") }.buttonStyle(AppButtonStyle())
                                     if let url = ResearchSource.publicURL(selected.sourceURL) { Link(destination: url) { Label("Open original", systemImage: "arrow.up.right") }.buttonStyle(AppButtonStyle()) }
@@ -615,10 +566,14 @@ struct ConversationsView: View {
                                 Text(selected.title).font(AppFont.ui(23, weight: .semibold)).tracking(-0.4)
                                 Text(selected.excerpt).font(AppFont.ui(14)).lineSpacing(6)
                                 FeedMetrics(item: selected).foregroundStyle(Palette.secondary)
-                                VStack(alignment: .leading, spacing: 7) {
-                                    Label(selected.conversationSignalType == "question" ? "Why this is relevant" : "Fit with your product", systemImage: "checkmark.circle.fill").font(AppFont.ui(13, weight: .semibold))
-                                    Text(selected.approach).font(AppFont.ui(13)).lineSpacing(5)
-                                }.padding(16).frame(maxWidth: .infinity, alignment: .leading).background(feedChip, in: RoundedRectangle(cornerRadius: 12))
+                                if selected.isIndexedOnly {
+                                    Text("Indexed discovery · Original content has not been retrieved")
+                                        .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+                                }
+                                if let reason = selected.sectionMemberships?["conversations"]?.ranking?.reason, !reason.isEmpty {
+                                    Label(reason, systemImage: "sparkle").font(AppFont.ui(13))
+                                        .padding(12).background(feedChip, in: RoundedRectangle(cornerRadius: 10))
+                                }
                                 Text("Read the full thread and replies on the original platform.").font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
                                 HStack(spacing: 12) {
                                     Button(selected.conversationStatus == "lead" ? "Remove lead" : "Mark as lead") {

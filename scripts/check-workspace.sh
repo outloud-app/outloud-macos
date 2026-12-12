@@ -19,9 +19,11 @@ extension Color {
     static var isTransitioning = false
     static func begin(fromStarter: Bool) {}
     static func prepareReturn() {}
+    static func preparePreparation() {}
+    static func prepareWorkspace() {}
 }
 SWIFT
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -parse-as-library \
-    outloud/PlatformMediaEmbed.swift outloud/WorkspaceModels.swift outloud/ResearchClient.swift outloud/ProjectIconAsset.swift outloud/WorkspaceStore.swift \
+    outloud/PlatformMediaEmbed.swift outloud/WorkspaceModels.swift outloud/ResearchClient.swift outloud/ResearchDelivery.swift outloud/SupportLinks.swift outloud/ProjectIconAsset.swift outloud/WorkspaceStore.swift \
     scripts/WorkspaceChecks.swift "$task_dir/Support.swift" -o "$task_dir/checks"
 "$task_dir/checks"
