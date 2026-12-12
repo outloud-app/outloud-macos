@@ -4,6 +4,7 @@ import WebKit
 /// Official player URLs stay usable when individual signed media links expire.
 struct PlatformMediaEmbed: NSViewRepresentable {
     let url: URL
+    var publicPost = false
     var onReady: () -> Void = {}
     var onFailure: () -> Void = {}
 
@@ -24,6 +25,7 @@ struct PlatformMediaEmbed: NSViewRepresentable {
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.onReady = onReady
         context.coordinator.onFailure = onFailure
+        context.coordinator.publicPost = publicPost
         guard context.coordinator.loadedURL != url else { return }
         // Load the official player as the main document. A local HTML wrapper
         // gives TikTok a cross-origin iframe and can suppress in-app playback.
@@ -32,6 +34,8 @@ struct PlatformMediaEmbed: NSViewRepresentable {
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.onReady = {}
+        coordinator.onFailure = {}
         view.stopLoading()
         view.configuration.userContentController.removeScriptMessageHandler(forName: "outloudPlayback")
         view.navigationDelegate = nil
@@ -56,13 +60,19 @@ struct PlatformMediaEmbed: NSViewRepresentable {
         var onReady: () -> Void = {}
         var onFailure: () -> Void = {}
         var loadedURL: URL?
+        var publicPost = false
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             let origin = message.frameInfo.securityOrigin
             guard message.frameInfo.isMainFrame, origin.protocol == "https", origin.host == loadedURL?.host,
                   let state = message.body as? String else { return }
             if state == "ready" { onReady() }
-            if state == "failed" { onFailure() }
+            if state == "failed" && !publicPost { onFailure() }
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            guard let loadedURL, webView.url?.host == loadedURL.host else { return }
+            if publicPost || loadedURL.host != "www.tiktok.com" { onReady() }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
@@ -86,10 +96,7 @@ struct PlatformMediaEmbed: NSViewRepresentable {
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
             guard let target = action.request.url else { decisionHandler(.cancel); return }
-            if action.navigationType == .linkActivated {
-                if target.scheme == "https", ["www.tiktok.com", "www.instagram.com"].contains(target.host ?? "") {
-                    NSWorkspace.shared.open(target)
-                }
+            if action.navigationType == .linkActivated && (target.host != loadedURL?.host || !publicPost) {
                 decisionHandler(.cancel); return
             }
             if action.targetFrame?.isMainFrame == true, target.host != loadedURL?.host {
@@ -97,6 +104,40 @@ struct PlatformMediaEmbed: NSViewRepresentable {
             }
             decisionHandler(.allow)
         }
+    }
+
+    static func xURL(_ original: String?) -> URL? {
+        guard let original = publicPostURL(original, platform: .x),
+              let id = original.path.split(separator: "/").last else { return nil }
+        return URL(string: "https://platform.twitter.com/embed/Tweet.html?id=\(id)&dnt=true&hideConversation=true")
+    }
+
+    static func publicPostURL(_ original: String?, platform: Platform) -> URL? {
+        guard let original, let source = URL(string: original), source.scheme == "https",
+              source.user == nil, source.password == nil, source.port == nil else { return nil }
+        let pattern: String
+        let host: String
+        switch platform {
+        case .tiktok:
+            guard ["tiktok.com", "www.tiktok.com"].contains(source.host ?? "") else { return nil }
+            pattern = #"^/@[A-Za-z0-9_.]+/video/[0-9]{10,25}/?$"#
+            host = "www.tiktok.com"
+        case .x:
+            guard ["x.com", "www.x.com", "twitter.com", "www.twitter.com"].contains(source.host ?? "") else { return nil }
+            pattern = #"^/[A-Za-z0-9_]+/status/[0-9]{1,25}/?$"#
+            host = "x.com"
+        case .instagram:
+            guard instagramURL(original) != nil else { return nil }
+            pattern = #"^/(?:p|reel|tv)/[A-Za-z0-9_-]+/?$"#
+            host = "www.instagram.com"
+        default: return nil
+        }
+        guard source.path.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        var components = URLComponents()
+        components.scheme = "https"
+        components.host = host
+        components.path = source.path
+        return components.url
     }
 
     static func instagramURL(_ original: String?) -> URL? {

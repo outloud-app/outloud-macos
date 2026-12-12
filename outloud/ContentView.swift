@@ -5,6 +5,7 @@ struct ContentView: View {
     @Namespace private var projectExpansion
     @State private var sidebarCollapsed = false
     @State private var workspaceFullScreen = false
+    @State private var backSwipe: CGFloat = 0
     @State private var projectMenuOpen = false
     @State private var showAppInformation = false
     @FocusState private var projectMenuFocused: Bool
@@ -110,12 +111,13 @@ struct ContentView: View {
         .onReceive(NotificationCenter.default.publisher(for: .outloudCloseProject)) { _ in store.closeProject() }
         .onReceive(NotificationCenter.default.publisher(for: .outloudShowSettings)) { _ in
             guard store.area != .projects, !store.showProjectForm, store.preparingProjectID == nil else { return }
-            withAnimation(.easeInOut(duration: 0.2)) { store.showSettings = true }
+            store.openSettings()
         }
         .onReceive(NotificationCenter.default.publisher(for: .outloudWorkspaceAction)) { note in
             guard store.area != .projects, !store.showProjectForm, store.preparingProjectID == nil, let action = note.object as? String else { return }
             switch action {
-            case "home": store.showProjectBrief = false; store.selectedReference = nil; store.area = .home
+            case "home": store.showHome()
+            case "back": store.goBack()
             case "search": store.showGlobalSearch = true
             case "refresh": store.refreshResearch()
             case "reference": store.showImportForm = true
@@ -139,7 +141,18 @@ struct ContentView: View {
 
     }
 
-    private var workspace: some View {
+    @ViewBuilder private var workspace: some View {
+        if store.showSettings {
+            WorkspaceSettings(section: $store.settingsSection, onBack: { store.goBack() })
+                .frame(minWidth: 1180, minHeight: 740)
+                .background(WorkspaceShellBackground())
+                .ignoresSafeArea(.container, edges: .top)
+        } else {
+            projectWorkspace
+        }
+    }
+
+    private var projectWorkspace: some View {
         VStack(spacing: 0) {
             workspaceToolbar
                 .animation(reduceMotion ? nil : .timingCurve(0.22, 0.68, 0.2, 1, duration: 0.48), value: workspaceFullScreen)
@@ -214,12 +227,31 @@ struct ContentView: View {
             else if store.showSettings { withAnimation(.easeInOut(duration: 0.2)) { store.showSettings = false } }
             else if workspaceFullScreen { NotificationCenter.default.post(name: .outloudExitFullScreen, object: nil) }
         }
+        .background(WorkspaceBackGesture(
+            enabled: store.canGoBack && !store.showGlobalSearch && !projectMenuOpen && !ProjectWindowMorph.isTransitioning,
+            onUpdate: { backSwipe = $0 },
+            onBack: { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.23)) { store.goBack() } }
+        ).allowsHitTesting(false))
+        .onChange(of: store.canGoBack) { _, allowed in
+            if !allowed { backSwipe = 0 }
+        }
+        .overlay(alignment: .leading) {
+            if backSwipe > 0 {
+                Image(systemName: "arrow.left").font(.system(size: 16, weight: .semibold))
+                    .frame(width: 40, height: 40)
+                    .background(Palette.surface, in: Circle())
+                    .overlay(Circle().strokeBorder(Palette.border))
+                    .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                    .opacity(min(1, backSwipe * 2.7))
+                    .offset(x: (sidebarCollapsed ? 76 : 254) - 17 + (reduceMotion ? 16 : backSwipe * 25))
+                    .allowsHitTesting(false).accessibilityHidden(true)
+            }
+        }
         .background(WorkspaceTitlebarLayout(isFullScreen: $workspaceFullScreen).frame(width: 0, height: 0))
         .background(WorkspaceShellBackground()).foregroundStyle(Palette.text)
         .font(AppFont.ui(12)).tint(Palette.mint).preferredColorScheme(.light)
         .frame(minWidth: 1180, minHeight: 740)
         .ignoresSafeArea(.container, edges: .top)
-        .sheet(isPresented: $store.showSettings) { WorkspaceSettings().presentationBackground(.clear) }
         .sheet(isPresented: $store.showImportForm) { ImportReferenceForm(store: store) }
         .sheet(isPresented: $store.showDraftForm) { NewDraftForm(store: store) }
         .sheet(isPresented: $store.showFollowingForm) { FollowingForm(store: store) }
@@ -273,9 +305,9 @@ struct ContentView: View {
         let headerColumnWidth: CGFloat = alignsWithCollapsedSidebar ? 76 : toggleLeading + 32 + 14
         return HStack(spacing: 0) {
             HStack(spacing: 0) {
-            WorkspaceToolbarButton(symbol: "sidebar.left", label: "Toggle sidebar", shortcut: "⇧⌘S") {
+            WorkspaceToolbarButton(symbol: "sidebar.left", label: "Toggle sidebar", shortcut: "⌘B") {
                 withAnimation(.easeInOut(duration: 0.28)) { sidebarCollapsed.toggle() }
-            }.keyboardShortcut("s", modifiers: [.command, .shift])
+            }.keyboardShortcut("b", modifiers: .command)
                 .accessibilityLabel(sidebarCollapsed ? "Expand sidebar" : "Collapse sidebar")
                 .padding(.leading, toggleLeading)
                 Spacer(minLength: 0)
@@ -331,9 +363,6 @@ private struct WorkspaceToolbarButton: View {
 }
 
 struct WorkspaceSidebar: View {
-    @State private var quickSettingsOpen = false
-    @AppStorage("setupSound") private var quickSound = true
-    @AppStorage("setupHaptics") private var quickHaptics = true
     @Bindable var store: WorkspaceStore
     @Binding var collapsed: Bool
     @Binding var menuOpen: Bool
@@ -359,18 +388,17 @@ struct WorkspaceSidebar: View {
             VStack(alignment: .leading, spacing: 4) {
                 sectionLabel("Workspace")
                 row("Home", symbol: "house", selected: store.area == .home && !store.showProjectBrief) {
-                    store.showProjectBrief = false; store.area = .home; store.selectedReference = nil; store.editingDraftID = nil
+                    store.showHome()
                 }
                 navigationRow(.discover)
                 navigationRow(.conversations)
+                navigationRow(.following)
                 row("About", symbol: "info.circle", selected: store.showProjectBrief) {
                     store.selectedReference = nil; store.editingDraftID = nil; store.area = .workspace; store.showProjectBrief = true
                 }
                 sectionLabel("Library").padding(.top, 25)
                 navigationRow(.saved)
                 navigationRow(.studio)
-                sectionLabel("Sources").padding(.top, 25)
-                row("Following", symbol: "dot.radiowaves.left.and.right", selected: !store.showProjectBrief && store.area == .workspace && store.page == .following) { store.navigate(.following) }
 
             }.padding(.horizontal, 12)
             }
@@ -379,41 +407,19 @@ struct WorkspaceSidebar: View {
                 Link(destination: SupportLinks.feedback) {
                     rowLabel("Give feedback", symbol: "bubble.left", selected: false)
                 }.buttonStyle(.plain).help("Give feedback")
-                Button { quickSettingsOpen.toggle() } label: {
-                    rowLabel("Settings", symbol: "gearshape", selected: false)
-                }.buttonStyle(.plain).help("Settings")
-                    .popover(isPresented: $quickSettingsOpen, arrowEdge: .bottom) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Button {
-                                quickSettingsOpen = false
-                                store.showSettings = true
-                            } label: {
-                                quickRow("Settings", symbol: "gearshape", shortcut: "⌘,")
-                            }.buttonStyle(QuickSettingsRowStyle())
-                            Divider().padding(.vertical, 4)
-                            Toggle("Project opening sound", isOn: $quickSound)
-                                .padding(.horizontal, 9).padding(.vertical, 3)
-                            Toggle("Trackpad feedback", isOn: $quickHaptics)
-                                .padding(.horizontal, 9).padding(.vertical, 3)
-                            Divider().padding(.vertical, 4)
-                            Link(destination: SupportLinks.contact) {
-                                quickRow("Contact support", symbol: "questionmark.circle")
-                            }.buttonStyle(QuickSettingsRowStyle())
-                            Button {
-                                quickSettingsOpen = false
-                                NSApp.orderFrontStandardAboutPanel(nil)
-                            } label: {
-                                quickRow("About Outloud", symbol: "info.circle")
-                            }.buttonStyle(QuickSettingsRowStyle())
-                        }.font(AppFont.ui(12)).foregroundStyle(Palette.text)
-                            .toggleStyle(.switch).tint(Palette.mint).padding(8).frame(width: 248)
-                            .background { NativePanelSurface() }
-                    }
-                    .onAppear {
-                        #if DEBUG
-                        if ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_PAGE"] == "quick-settings" { quickSettingsOpen = true }
-                        #endif
-                    }
+                Menu {
+                    Button { store.openSettings() } label: { Label("Settings", systemImage: "gearshape") }
+                    Button { store.openSettings(.usage) } label: { Label("Usage & billing", systemImage: WorkspaceSettingsSection.usage.symbol) }
+                    Button { store.openSettings(.research) } label: { Label("Research model", systemImage: WorkspaceSettingsSection.research.symbol) }
+                    Divider()
+                    Link(destination: SupportLinks.help) { Label("Help", systemImage: "questionmark.circle") }
+                    Button { store.openSettings(.help) } label: { Label("About Outloud", systemImage: "info.circle") }
+                } label: {
+                    rowLabel("Outloud menu", symbol: "ellipsis.circle", selected: false)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).help("Outloud menu")
+                    .tint(Palette.secondary).frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel("Outloud menu")
+
 
             }.padding(.horizontal, 12).padding(.bottom, 19)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -449,32 +455,6 @@ struct WorkspaceSidebar: View {
             .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Color.white.opacity(0.85) : .clear))
             .contentShape(RoundedRectangle(cornerRadius: 9))
             .animation(.easeInOut(duration: 0.18), value: selected)
-    }
-}
-
-private func quickRow(_ title: String, symbol: String, shortcut: String? = nil) -> some View {
-    HStack(spacing: 10) {
-        Image(systemName: symbol).frame(width: 17).foregroundStyle(Palette.secondary)
-        Text(title)
-        Spacer()
-        if let shortcut { Text(shortcut).foregroundStyle(Palette.muted) }
-    }.padding(.horizontal, 9).padding(.vertical, 7)
-}
-
-private struct QuickSettingsRowStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        QuickSettingsHighlight(pressed: configuration.isPressed) { configuration.label }
-    }
-}
-
-private struct QuickSettingsHighlight<Content: View>: View {
-    let pressed: Bool
-    @ViewBuilder var content: Content
-    @State private var hovered = false
-    var body: some View {
-        content.background(.primary.opacity(pressed ? 0.10 : hovered ? 0.055 : 0),
-                           in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle()).onHover { hovered = $0 }
     }
 }
 
@@ -687,5 +667,65 @@ private struct WorkspaceWindowBackground: ViewModifier {
             content.containerBackground(showingStarter ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.clear), for: .window)
         }
         else { content }
+    }
+}
+
+/// Observe a horizontal trackpad gesture only within the active workspace window.
+private struct WorkspaceBackGesture: NSViewRepresentable {
+    let enabled: Bool
+    let onUpdate: (CGFloat) -> Void
+    let onBack: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeNSView(context: Context) -> NSView {
+        let view = NSView()
+        let coordinator = context.coordinator
+        coordinator.view = view
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak coordinator] event in
+            guard let coordinator else { return event }
+            return coordinator.handle(event)
+        }
+        return view
+    }
+    func updateNSView(_ view: NSView, context: Context) {
+        context.coordinator.configuration = self
+    }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
+        if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+    }
+
+    final class Coordinator {
+        weak var view: NSView?
+        var monitor: Any?
+        var configuration: WorkspaceBackGesture?
+        private var tracking = false
+        private var vertical = false
+        private var travel: CGFloat = 0
+
+        func handle(_ event: NSEvent) -> NSEvent? {
+            guard let configuration, configuration.enabled,
+                  let window = view?.window, window === event.window, window.attachedSheet == nil,
+                  event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty, !event.phase.isEmpty else { return event }
+            if event.phase.contains(.began) {
+                tracking = false
+                vertical = false
+                travel = 0
+            }
+            if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+                let handled = tracking
+                let goBack = tracking && travel >= 80 && event.phase.contains(.ended)
+                tracking = false
+                configuration.onUpdate(0)
+                if goBack { configuration.onBack() }
+                return handled ? nil : event
+            }
+            let x = event.scrollingDeltaX, y = event.scrollingDeltaY
+            if !tracking && abs(y) > max(2, abs(x)) { vertical = true }
+            if !tracking && !vertical && x > 1.5 && x > abs(y) * 1.5 { tracking = true }
+            guard tracking else { return event }
+            travel = min(140, max(0, travel + x))
+            configuration.onUpdate(min(1, travel / 80))
+            return nil
+        }
     }
 }

@@ -345,7 +345,9 @@ struct ProjectWelcomeView: View {
                 VStack(spacing: 2) {
                     ForEach(store.projects) { project in
                         RecentProjectRow(project: project, open: {
-                            ProjectWindowMorph.prepareWorkspace(); store.selectProject(project.id); SetupFeedback.complete()
+                            ProjectWindowMorph.prepareWorkspace()
+                            store.selectProject(project.id, settleWindow: true)
+                            SetupFeedback.complete()
                         }, delete: {
                             deletionName = ""; deletingProject = project
                             withAnimation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.72)) { confirmingDeletion = true }
@@ -462,13 +464,15 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     var choosing: Bool
     var creating = false
     var preparing = false
-    final class Coordinator {}
+    final class Coordinator { var intendedMode: Int? }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
+        let mode = preparing ? 3 : creating ? 2 : choosing ? 1 : 0
+        let coordinator = context.coordinator
+        coordinator.intendedMode = mode
         DispatchQueue.main.async {
-            let mode = preparing ? 3 : creating ? 2 : choosing ? 1 : 0
-            guard let window = view.window else { return }
+            guard coordinator.intendedMode == mode, let window = view.window else { return }
             guard ProjectWindowMorph.enter(mode: mode, window: window) else { return }
             let initial = ProjectWindowMorph.isInitialMode
             window.styleMask.insert([.titled, .fullSizeContentView])
@@ -586,9 +590,10 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     /// by the native window during its resize. Never turn vibrancy into a bitmap.
     private static func capture() {
         transitionID = UUID()
-        sizing.fixedSize = nil
-        sizing.isTransitioning = true
         if let window = sourceWindow ?? NSApp.keyWindow {
+            // Keep the old content proposal until AppKit starts the resize. The new
+            // SwiftUI sidebar and feed must not grow the frame during this handoff.
+            sizing.presentationSize = window.contentLayoutRect.size
             // Establish the continuous surface before hiding content, including
             // transitions that start from the translucent launcher.
             window.isOpaque = false
@@ -612,6 +617,8 @@ struct WorkspaceWindowMode: NSViewRepresentable {
                 content.alphaValue = 0
             }
         }
+        sizing.fixedSize = nil
+        sizing.isTransitioning = true
     }
     static func clearCover(in window: NSWindow) {
         transitionID = UUID()
@@ -734,7 +741,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
         guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else {
             window.setFrame(to, display: true); finish(); return
         }
-        window.setFrame(from, display: true)
+        if window.frame != from { window.setFrame(from, display: true) }
         // Blend the destination material during motion, never as a final colour swap.
         NSAnimationContext.runAnimationGroup { context in
             context.duration = 0.48

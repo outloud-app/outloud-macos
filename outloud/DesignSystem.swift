@@ -13,6 +13,7 @@ enum Palette {
     static var rail: Color { adaptive(0xEDEAE0, 0x080808) }
     static var surface: Color { adaptive(0xFFFFFF, 0x161616) }
     static var elevated: Color { adaptive(0xF5F2EA, 0x202020) }
+    static var conversationPaper: Color { adaptive(0xF1EEE4, 0x1C1B18) }
     static var selected: Color { adaptive(0xE9E4D8, 0x292929) }
     static var border: Color { adaptive(0xDEDACF, 0x303030) }
     static var mint: Color { adaptive(0x5A497E, 0xA7F3D9) }

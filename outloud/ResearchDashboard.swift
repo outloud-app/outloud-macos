@@ -3,7 +3,7 @@ import Lottie
 
 private let feedInk = Color(hex: 0x2E2C26)
 private let feedChip = Color(hex: 0xEFEDE5)
-private let conversationPaper = Color(hex: 0xF1EEE4)
+private let conversationPaper = Palette.conversationPaper
 
 private func matchesResearchTopic(_ item: ReferenceItem, _ topic: String) -> Bool {
     topic.isEmpty || (item.matchedTopics ?? []).contains(where: { $0.localizedCaseInsensitiveCompare(topic) == .orderedSame })
@@ -307,8 +307,7 @@ private struct HomeResearchSections: View {
             case "Conversations": store.navigate(.conversations)
             case "Recently saved": store.navigate(.saved)
             default:
-                store.discoveryLane = name == "Competitors" ? "Competitors" : "For You"
-                store.navigate(.discover)
+                store.openDiscoverFromHome(lane: name == "Competitors" ? "Competitors" : "For You")
             }
         }
     }
@@ -378,8 +377,10 @@ struct ResearchDiscoverView: View {
         ) : []
         GeometryReader { geometry in
             let columns = geometry.size.width > 1040 ? 5 : 4
+            ScrollViewReader { scroll in
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
+                    Color.clear.frame(height: 0).id("research-start").padding(.bottom, -20)
                     if isHome {
                         VStack(alignment: .leading, spacing: 20) {
                             ResearchTopicBar(store: store).padding(.horizontal, -28)
@@ -487,11 +488,11 @@ struct ResearchDiscoverView: View {
                             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.45)) {
                                 sort = "Research order"
                                 platform = "All platforms"
-                                store.discoveryLane = "For You"
-                                store.navigate(.discover)
+                                store.openDiscoverFromHome(lane: "For You")
                             }
                         } label: { ResearchSeeAllLabel(section: "For You") }
                             .buttonStyle(.plain)
+                            .id("home-for-you-more")
                             .frame(maxWidth: .infinity)
                             .transition(.opacity)
                     }
@@ -499,6 +500,16 @@ struct ResearchDiscoverView: View {
                         HomeResearchSections(store: store, sections: homeSections).transition(.opacity)
                     }
                 }.padding(.horizontal, 28).padding(.bottom, 30)
+            }
+            .onChange(of: isHome) { _, home in
+                if home || store.discoverOpenedFromHome {
+                    Task { @MainActor in
+                        await Task.yield()
+                        scroll.scrollTo(home && visibleItems.count > columns ? "home-for-you-more" : "research-start",
+                                        anchor: home ? .center : .top)
+                    }
+                }
+            }
             }
         }
     }

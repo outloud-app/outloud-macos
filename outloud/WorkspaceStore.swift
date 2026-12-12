@@ -28,6 +28,8 @@ final class WorkspaceStore {
     var showImportForm = false
     var showDraftForm = false
     var showSettings = false
+    var settingsSection: WorkspaceSettingsSection = .general
+    var discoverOpenedFromHome = false
     var showFollowingForm = false
     var persistenceError: String?
     var importProjectMessage: String?
@@ -172,7 +174,8 @@ final class WorkspaceStore {
         return nil
     }
 
-    func selectProject(_ id: UUID) {
+    func selectProject(_ id: UUID, settleWindow: Bool = false) {
+        discoverOpenedFromHome = false
         showSettings = false
         area = .home
         showProjectBrief = false
@@ -190,10 +193,22 @@ final class WorkspaceStore {
             researchGeneration += 1
             researchingProjectID = nil
         }
-        persist()
-        if project?.initialResearchPending == true, researchingProjectID != id {
-            refreshResearch(retry: false)
+        if settleWindow {
+            Task { [weak self] in
+                while ProjectWindowMorph.isTransitioning && !Task.isCancelled {
+                    try? await Task.sleep(for: .milliseconds(30))
+                }
+                guard let self, selectedProjectID == id, area != .projects, !Task.isCancelled else { return }
+                saveSelectionAndResumeResearch(id)
+            }
+        } else {
+            saveSelectionAndResumeResearch(id)
         }
+    }
+
+    private func saveSelectionAndResumeResearch(_ id: UUID) {
+        persist()
+        if project?.initialResearchPending == true, researchingProjectID != id { refreshResearch(retry: false) }
     }
 
     func openPreparedProject() {
@@ -307,6 +322,7 @@ final class WorkspaceStore {
     var focusedConversationID: String?
 
     func navigate(_ page: WorkspacePage) {
+        discoverOpenedFromHome = false
         showSettings = false
         area = .workspace
         showProjectBrief = false
@@ -314,6 +330,37 @@ final class WorkspaceStore {
         editingDraftID = nil
         focusedConversationID = nil
         self.page = page
+    }
+
+    var canGoBack: Bool {
+        showSettings || selectedReference != nil || (area == .workspace && page == .discover && discoverOpenedFromHome)
+    }
+
+    func goBack() {
+        if showSettings { showSettings = false }
+        else if selectedReference != nil { selectedReference = nil }
+        else if area == .workspace && page == .discover && discoverOpenedFromHome { showHome() }
+    }
+
+    func showHome() {
+        discoverOpenedFromHome = false
+        showSettings = false
+        showProjectBrief = false
+        selectedReference = nil
+        editingDraftID = nil
+        area = .home
+    }
+
+    func openDiscoverFromHome(lane: String) {
+        let fromHome = area == .home
+        navigate(.discover)
+        discoveryLane = lane
+        discoverOpenedFromHome = fromHome
+    }
+
+    func openSettings(_ section: WorkspaceSettingsSection = .general) {
+        settingsSection = section
+        showSettings = true
     }
 
     @discardableResult

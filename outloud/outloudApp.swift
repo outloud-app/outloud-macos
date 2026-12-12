@@ -46,7 +46,7 @@ struct outloudApp: App {
         }
         .defaultSize(width: 1080, height: 760)
         .windowStyle(.hiddenTitleBar)
-        .windowResizability(.contentSize)
+        .windowResizability(.automatic)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Project…") { NotificationCenter.default.post(name: .outloudNewProject, object: nil) }
@@ -75,6 +75,7 @@ struct outloudApp: App {
                 Button("Discover") { action("Discover") }.keyboardShortcut("2", modifiers: .command)
                 Button("Conversations") { action("Conversations") }.keyboardShortcut("3", modifiers: .command)
                 Button("Saved") { action("Saved") }.keyboardShortcut("4", modifiers: .command)
+                Button("Go Back") { action("back") }.keyboardShortcut("[", modifiers: .command)
                 Divider()
                 Button("Search Project…") { action("search") }
                 Button("Refresh Research") { action("refresh") }.keyboardShortcut("r", modifiers: .command)

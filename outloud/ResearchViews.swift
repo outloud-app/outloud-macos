@@ -379,7 +379,6 @@ struct LegacyConversationsView: View {
 }
 
 struct ReferenceDetail: View {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Bindable var store: WorkspaceStore
     let reference: ReferenceItem
 
@@ -391,7 +390,7 @@ struct ReferenceDetail: View {
         VStack(spacing: 0) {
             HStack {
                 Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) { store.selectedReference = nil }
+                    store.goBack()
                 } label: {
                     Label(backTitle, systemImage: "arrow.left")
                 }.buttonStyle(AppButtonStyle())
@@ -404,7 +403,7 @@ struct ReferenceDetail: View {
                     Label(store.savedIDs.contains(reference.id) ? "Saved" : "Save reference",
                           systemImage: store.savedIDs.contains(reference.id) ? "bookmark.fill" : "bookmark")
                 }.buttonStyle(AppButtonStyle())
-            }.padding(22)
+            }.padding(22).background(Palette.background).zIndex(1)
             GeometryReader { geometry in
                 let height = max(160, geometry.size.height - 22)
                 let portrait = reference.category == "Video"
@@ -415,6 +414,7 @@ struct ReferenceDetail: View {
                             .frame(width: width, height: height)
                             .background(.black)
                             .clipShape(RoundedRectangle(cornerRadius: 16))
+                            .clipped()
                     }
                     ScrollView {
                         VStack(alignment: .leading, spacing: 22) {

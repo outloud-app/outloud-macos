@@ -712,59 +712,86 @@ struct BrandColorPicker: View {
 }
 
 struct WorkspaceSettings: View {
-    @Environment(\.dismiss) private var dismiss
+    @Binding var section: WorkspaceSettingsSection
+    let onBack: () -> Void
     @AppStorage("setupSound") private var setupSound = true
     @AppStorage("setupHaptics") private var setupHaptics = true
     @AppStorage("researchModel") private var modelID = ""
-    @State private var section = "General"
     @State private var registry: ResearchClient.ModelRegistry?
+    @State private var usage: ResearchClient.ResearchUsage?
     @State private var modelUnavailable = false
-    private let sections = ["General", "Research", "About & Support"]
+    @State private var usageUnavailable = false
+    @State private var retry = 0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 15) {
-            HStack {
-                Text("Settings").font(AppFont.ui(21, weight: .semibold)).tracking(-0.4)
+        HStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Button(action: onBack) {
+                    Label("Back to workspace", systemImage: "arrow.left")
+                }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
+                    .font(AppFont.ui(13, weight: .medium)).padding(.bottom, 20)
+                Text("Settings").font(AppFont.ui(21, weight: .semibold)).padding(.bottom, 10)
+                ForEach(WorkspaceSettingsSection.allCases) { option in
+                    Button { section = option } label: {
+                        Label(option.rawValue, systemImage: option.symbol)
+                            .font(AppFont.ui(14, weight: section == option ? .semibold : .medium))
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 11).padding(.vertical, 10)
+                            .background(section == option ? Palette.selected : .clear, in: RoundedRectangle(cornerRadius: 10))
+                            .contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityAddTraits(section == option ? .isSelected : [])
+                }
                 Spacer()
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
-            }
-            Picker("Settings section", selection: $section) {
-                ForEach(sections, id: \.self) { Text($0).tag($0) }
-            }.pickerStyle(.segmented).labelsHidden()
-            Divider()
+            }.padding(.top, 61).padding(.horizontal, 20).frame(width: 235)
             ScrollView {
-                Group {
+                VStack(alignment: .leading, spacing: 24) {
+                    Text(section.rawValue).font(AppFont.ui(30, weight: .semibold)).tracking(-0.8)
+                        .accessibilityAddTraits(.isHeader)
                     switch section {
-                    case "General":
-                        VStack(alignment: .leading, spacing: 14) {
-                            Toggle("Project opening sound", isOn: $setupSound)
-                            Divider()
-                            Toggle("Trackpad feedback", isOn: $setupHaptics)
-                        }.toggleStyle(.switch)
-                    case "Research": researchSettings
-                    default: AppInformationView()
+                    case .general: generalSettings
+                    case .research: researchSettings
+                    case .usage: usageSettings
+                    case .help: AppInformationView()
                     }
-                }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
-            }
-        }.font(AppFont.ui(13))
-            .padding(20).frame(width: 475, height: 275)
-            .background { NativePanelSurface() }
-            .task(id: section) {
-                guard section == "Research", registry == nil else { return }
-                do {
-                    registry = try await ResearchClient().researchModels()
+                }.frame(maxWidth: 730, alignment: .leading).padding(38)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }.background(Palette.background, in: RoundedRectangle(cornerRadius: 19))
+                .padding(.top, 50).padding([.trailing, .bottom], 9)
+        }.font(AppFont.ui(14)).foregroundStyle(Palette.text)
+            .task(id: "\(section.rawValue):\(retry)") {
+                if (section == .research || section == .usage) && registry == nil {
                     modelUnavailable = false
-                } catch {
-                    if !Task.isCancelled { modelUnavailable = true }
+                    do { registry = try await ResearchClient().researchModels() }
+                    catch { if !Task.isCancelled { modelUnavailable = true } }
+                }
+                if section == .usage && !Task.isCancelled {
+                    usageUnavailable = false
+                    do { usage = try await ResearchClient().researchUsage() }
+                    catch { if !Task.isCancelled { usageUnavailable = true } }
                 }
             }
     }
 
+    private var generalSettings: some View {
+        VStack(alignment: .leading, spacing: 11) {
+            Text("Feedback").font(AppFont.ui(17, weight: .semibold))
+            Toggle("Project opening sound", isOn: $setupSound)
+            Divider()
+            Toggle("Trackpad feedback", isOn: $setupHaptics)
+            Divider()
+            detailRow("Toggle sidebar", value: "⌘B")
+            Divider()
+            detailRow("Go back", value: "⌘[")
+        }.toggleStyle(.switch).padding(21)
+            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+    }
+
     private var researchSettings: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let registry {
-                Picker("Research model", selection: $modelID) {
-                    Text("Automatic · server default").tag("")
+                detailRow("Current model", value: displayModel(modelID.isEmpty ? registry.default_model : modelID))
+                Divider()
+                Picker("Model for future research", selection: $modelID) {
+                    Text("Automatic · " + displayModel(registry.default_model)).tag("")
                     ForEach(registry.models) { option in
                         Text(option.free ? option.label + " · Free" : option.label).tag(option.id)
                     }
@@ -772,13 +799,66 @@ struct WorkspaceSettings: View {
                         Text("Previous model is unavailable").tag(modelID)
                     }
                 }
+            } else if modelUnavailable {
+                Button("Retry loading models") { retry += 1 }.buttonStyle(AppButtonStyle())
             } else {
-                Label(modelUnavailable ? "Research models are temporarily unavailable" : "Loading approved models",
-                      systemImage: "sparkle.magnifyingglass")
+                ProgressView("Loading available models").controlSize(.small)
             }
-            Text("Your choice applies to the next research session. Model choice can affect credits, speed and quality. Costs depend on pricing and usage.")
-                .font(AppFont.ui(12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-        }
+            Text("A model change applies to the next research session.")
+                .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    private var usageSettings: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            if let usage {
+                detailRow("Current plan", value: usage.plan ?? "Unavailable")
+                if let date = parsedDate(usage.access_ends_at) {
+                    Divider()
+                    detailRow("Access until", value: date.formatted(date: .abbreviated, time: .omitted))
+                }
+                Divider()
+                detailRow("Research sessions recorded this month", value: usage.recorded_sessions.formatted())
+                if let month = parsedDate(usage.period_start) {
+                    Text("Month beginning \(month.formatted(.dateTime.month(.abbreviated).year())) UTC")
+                        .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+                }
+                Text("Counts sessions recorded since usage tracking was enabled.")
+                    .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+                if let model = usage.last_model {
+                    Divider()
+                    detailRow("Last used model", value: displayModel(model))
+                }
+            } else if usageUnavailable {
+                Text("Usage is temporarily unavailable.")
+                Button("Try again") { retry += 1 }.buttonStyle(AppButtonStyle())
+            } else {
+                ProgressView("Loading usage").controlSize(.small)
+            }
+            Divider()
+            detailRow("Credit balance", value: "Unavailable")
+            Text("Credit balances and top-ups will appear here when billing is enabled.")
+                .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    private func detailRow(_ label: String, value: String) -> some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).font(AppFont.ui(14, weight: .medium))
+            Spacer(minLength: 14)
+            Text(value).foregroundStyle(Palette.secondary).textSelection(.enabled)
+        }.padding(.vertical, 5)
+    }
+
+    private func displayModel(_ id: String) -> String {
+        registry?.models.first { $0.id == id }?.label ?? id
+    }
+
+    private func parsedDate(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return ISO8601DateFormatter().date(from: value)
     }
 }
 
@@ -809,32 +889,61 @@ struct FollowingForm: View {
     @State private var error: String?
 
     var body: some View {
-        SheetFrame(title: "Add source", subtitle: "Find matching original posts in this project’s research.") {
-            Picker("Source type", selection: $isAccount) {
-                Text("Account").tag(true)
-                Text("Topic").tag(false)
-            }.pickerStyle(.segmented)
-            FormInput(label: isAccount ? "Profile link or handle" : "Topic", placeholder: isAccount ? "@creator or public profile URL" : "What would you like to follow?", text: $name)
-            Picker("Platform", selection: $platform) {
-                ForEach(Platform.allCases.filter { !isAccount || $0 != .web }) { Text($0.rawValue).tag($0) }
-            }
-            if let error { Text(error).font(AppFont.ui(12)).foregroundStyle(.orange) }
+        VStack(alignment: .leading, spacing: 17) {
             HStack {
-                Button("Cancel") { dismiss() }.buttonStyle(AppButtonStyle()).keyboardShortcut(.cancelAction)
+                Text("Add source").font(AppFont.ui(23, weight: .semibold)).tracking(-0.5)
+                Spacer()
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                        .frame(width: 27, height: 27).background(Palette.selected, in: Circle())
+                }.buttonStyle(.plain).accessibilityLabel("Close").keyboardShortcut(.cancelAction)
+            }
+            HStack(spacing: 4) {
+                sourceType("Account", icon: "person.crop.circle", account: true)
+                sourceType("Topic", icon: "number", account: false)
+            }.padding(3).background(Palette.selected.opacity(0.57), in: RoundedRectangle(cornerRadius: 11))
+            VStack(alignment: .leading, spacing: 6) {
+                Text(isAccount ? "Username or profile link" : "Topic").font(AppFont.ui(13, weight: .medium))
+                TextField(isAccount ? "@username" : "e.g. technical analysis", text: $name)
+                    .textFieldStyle(.plain).font(AppFont.ui(15))
+                    .padding(.horizontal, 12).frame(height: 39)
+                    .background(Palette.background, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(Palette.border))
+            }
+            HStack {
+                Text("Platform").font(AppFont.ui(13, weight: .medium))
+                Spacer()
+                Picker("Platform", selection: $platform) {
+                    ForEach(Platform.allCases.filter { !isAccount || $0 != .web }) { Text($0.rawValue).tag($0) }
+                }.labelsHidden().fixedSize()
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.circle").font(AppFont.ui(12))
+                    .foregroundStyle(Color(hex: 0x8F4B15)).accessibilityAddTraits(.updatesFrequently)
+            }
+            HStack {
                 Spacer()
                 Button("Add source") {
                     do {
                         try store.saveTarget(name: name, platform: platform, isAccount: isAccount)
                         dismiss()
-                    } catch let issue {
-                        error = issue.localizedDescription
-                    }
-                }.buttonStyle(AppButtonStyle(primary: true))
+                    } catch { self.error = error.localizedDescription }
+                }.buttonStyle(AppButtonStyle(primary: true)).keyboardShortcut(.defaultAction)
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
-        }
+        }.padding(22).frame(width: 400)
+            .background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 15))
         .onChange(of: isAccount) { _, account in if account && platform == .web { platform = .x } }
         .onChange(of: name) { _, _ in error = nil }
         .onChange(of: platform) { _, _ in error = nil }
     }
+    private func sourceType(_ name: String, icon: String, account: Bool) -> some View {
+        Button { isAccount = account } label: {
+            Label(name, systemImage: icon).font(AppFont.ui(13, weight: isAccount == account ? .semibold : .medium))
+                .frame(maxWidth: .infinity).padding(.vertical, 8)
+                .background(isAccount == account ? Palette.background : .clear, in: RoundedRectangle(cornerRadius: 8))
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityAddTraits(isAccount == account ? .isSelected : [])
+    }
+
 }

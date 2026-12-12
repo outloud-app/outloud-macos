@@ -321,6 +321,18 @@ struct ResearchClient {
 
     func researchModels() async throws -> ModelRegistry { try await request("desktop/research/models") }
 
+    struct ResearchUsage: Decodable {
+        let plan: String?
+        let access_ends_at: String?
+        let period_start: String
+        let recorded_sessions: Int
+        let last_model: String?
+    }
+
+    func researchUsage() async throws -> ResearchUsage {
+        try await request("desktop/research/usage", researchContract: true)
+    }
+
     func load(_ id: String, deadline: Date, model: String?, retry: Bool,
               onProgress: (ProgressReply) -> Void) async throws -> ProgressReply {
         guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
