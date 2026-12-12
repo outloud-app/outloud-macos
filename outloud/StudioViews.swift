@@ -2,12 +2,16 @@ import SwiftUI
 
 struct FollowingView: View {
     @Bindable var store: WorkspaceStore
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var filter: Filter { Filter(rawValue: store.followingFilter) ?? .all }
     private var selectedCompetitor: String? { store.focusedCompetitorID }
     @State private var showSources = false
     @State private var addAfterSources = false
     @State private var query = ""
     @State private var groups: Set<String> = ["Competitors", "Accounts", "Topics"]
+    @State private var editingBusiness: Business?
+    @State private var editAfterSources: Business?
+    @State private var officialLink = ""
 
     enum Filter: String, CaseIterable, Identifiable {
         case all = "All", accounts = "Accounts", topics = "Topics"
@@ -16,11 +20,18 @@ struct FollowingView: View {
 
     struct Business: Identifiable {
         let id: String
-        let name: String
+        var name: String
         let product: ResearchDelivery.Competitor?
         let publisherStatus: String
+        var legacyIDs: Set<String> = []
+        var legacyPlatforms: [Platform] = []
         var platforms: [Platform] {
-            Platform.allCases.filter { product?.profiles?[$0.rawValue]?.isEmpty == false }
+            Platform.allCases.filter { product?.profiles?[$0.rawValue]?.isEmpty == false || legacyPlatforms.contains($0) }
+        }
+        var linkKey: String { Self.identity(name) }
+
+        nonisolated static func identity(_ name: String) -> String {
+            String(name.filter { $0.isLetter || $0.isNumber }.lowercased())
         }
     }
 
@@ -30,14 +41,15 @@ struct FollowingView: View {
         let targets = state?.targets ?? []
         var used = Set<String>()
         var rows: [Business] = []
-        for name in store.project?.competitors ?? [] {
-            let matched = targets.first { $0.input?.caseInsensitiveCompare(name) == .orderedSame }?.competitor_id
-            let product = matched.flatMap { known[$0] }
+        let inputs = CompetitorNames.parse((store.project?.competitors ?? []).joined(separator: "\n"))
+        let identity = Business.identity
+        for name in inputs {
+            let found = targets.first { $0.input?.caseInsensitiveCompare(name) == .orderedSame }
+            let product = found?.competitor_id.flatMap { known[$0] }
+                ?? known.values.first { identity($0.name) == identity(name) }
             let identifier = product?.id ?? "supplied:" + name.lowercased()
             if used.insert(identifier).inserted {
-                let found = targets.first { $0.input?.caseInsensitiveCompare(name) == .orderedSame }
-                let badge = found?.status == "unavailable" ? "Publisher unavailable" :
-                    (store.isResearching || found == nil && state == nil) ? "Publisher discovery pending" : "No verified publishers"
+                let badge = store.isResearching ? "Checking publishers" : "No captured posts yet"
                 let label = ResearchSource.publicURL(name) == nil ? name : product?.name ?? name
                 rows.append(Business(id: identifier, name: label, product: product, publisherStatus: badge))
             }
@@ -45,7 +57,25 @@ struct FollowingView: View {
         for product in known.values.sorted(by: { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }) {
             if used.insert(product.id).inserted {
                 rows.append(Business(id: product.id, name: product.name, product: product,
-                                     publisherStatus: store.isResearching ? "Publisher discovery pending" : "No verified publishers"))
+                                     publisherStatus: store.isResearching ? "Checking publishers" : "No captured posts yet"))
+            }
+        }
+        let legacy = store.sectionReferences(.competitors).filter {
+            $0.sectionMemberships == nil && $0.retrievedFromResearch == true && !$0.author.isEmpty
+        }
+        let profiles = Dictionary(grouping: legacy) { row in row.platform.rawValue + ":" + identity(row.author) }
+        for key in profiles.keys.sorted() {
+            guard let posts = profiles[key], let first = posts.first else { continue }
+            let ids = Set(posts.map(\.id))
+            if let index = rows.firstIndex(where: { identity($0.name) == identity(first.author) }) {
+                rows[index].legacyIDs.formUnion(ids)
+                rows[index].legacyPlatforms.append(first.platform)
+                if rows[index].product == nil && rows[index].id.hasPrefix("publisher:"), first.platform == .x {
+                    rows[index].name = first.author
+                }
+            } else {
+                rows.append(Business(id: "publisher:" + key, name: first.author, product: nil,
+                                     publisherStatus: "", legacyIDs: ids, legacyPlatforms: [first.platform]))
             }
         }
         return rows
@@ -57,6 +87,9 @@ struct FollowingView: View {
         if let selectedCompetitor {
             eligible.formUnion(store.sectionReferences(.competitors)
                 .filter { $0.competitorIDs.contains(selectedCompetitor) }.map(\.id))
+            if let business = businesses.first(where: { $0.id == selectedCompetitor }) {
+                eligible.formUnion(business.legacyIDs)
+            }
         } else if let id = store.focusedTargetID, let target = targets.first(where: { $0.id == id }) {
             eligible.formUnion(store.references(for: target).map(\.id))
         } else {
@@ -77,22 +110,59 @@ struct FollowingView: View {
     var body: some View {
         GeometryReader { geometry in
             let wide = geometry.size.width >= 940
+            let railWidth: CGFloat = 304
+            let railInset: CGFloat = 18
+            let columnGap: CGFloat = 20
+            let timelineWidth = wide
+                ? min(1050, geometry.size.width - railWidth - railInset - columnGap)
+                : geometry.size.width
             HStack(alignment: .top, spacing: 0) {
-                timeline(wide: wide)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                ZStack(alignment: .topLeading) {
+                    timeline(wide: wide, wideMedia: timelineWidth >= 740)
+                        .opacity(store.selectedReference == nil ? 1 : 0)
+                        .allowsHitTesting(store.selectedReference == nil)
+                        .accessibilityHidden(store.selectedReference != nil)
+                    if let reference = store.selectedReference {
+                        FollowingPostDetail(store: store, item: reference, officialURL: officialURL(for: reference),
+                                            wideMedia: timelineWidth >= 740, showsSources: !wide,
+                                            openSources: { showSources = true })
+                            .id(reference.id)
+                            .transition(.opacity)
+                    }
+                }.animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.selectedReference?.id)
+                    .frame(width: max(1, timelineWidth), alignment: .topLeading)
+                    .frame(maxHeight: .infinity)
                 if wide {
-                    Divider()
-                    sourcePanel.frame(width: 258)
+                    Spacer(minLength: columnGap)
+                    sourcePanel.frame(width: railWidth)
+                        .padding(.trailing, railInset)
                 }
-            }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
         .sheet(isPresented: $showSources, onDismiss: {
             if addAfterSources {
                 addAfterSources = false
                 store.showFollowingForm = true
             }
+            if let business = editAfterSources {
+                editAfterSources = nil
+                editingBusiness = business
+            }
         }) {
             sourcePanel.frame(width: 330, height: 530)
+        }
+        .alert("Official link", isPresented: Binding(get: { editingBusiness != nil }, set: {
+            if !$0 { editingBusiness = nil }
+        }), presenting: editingBusiness) { business in
+            TextField("https://", text: $officialLink)
+            Button("Cancel", role: .cancel) {}
+            Button("Save") {
+                store.setCompetitorLink(ResearchSource.publicURL(officialLink.trimmingCharacters(in: .whitespacesAndNewlines)),
+                                        for: business.linkKey)
+            }.disabled(!officialLink.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
+                       ResearchSource.publicURL(officialLink.trimmingCharacters(in: .whitespacesAndNewlines)) == nil)
+        } message: { business in
+            Text("Use \(business.name)’s website, App Store, or Google Play link to display their icon.")
         }
         .onChange(of: store.selectedProjectID) { _, _ in
             store.followingFilter = Filter.all.rawValue
@@ -101,14 +171,14 @@ struct FollowingView: View {
         }
     }
 
-    private func timeline(wide: Bool) -> some View {
+    private func timeline(wide: Bool, wideMedia: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Following").font(AppFont.ui(27, weight: .semibold)).tracking(-0.7)
+                    Text("Following").font(AppFont.ui(29, weight: .semibold)).tracking(-0.8)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Posts from the accounts, competitors and topics you follow.")
-                        .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+                    Text("Updates from the accounts and topics you follow.")
+                        .font(AppFont.ui(14)).foregroundStyle(Palette.secondary)
                 }
                 Spacer()
                 if !wide {
@@ -124,7 +194,7 @@ struct FollowingView: View {
                         store.focusedCompetitorID = nil
                         store.focusedTargetID = nil
                     } label: {
-                        Text(option.rawValue).font(AppFont.ui(12, weight: .medium))
+                        Text(option.rawValue).font(AppFont.ui(13, weight: .semibold))
                             .padding(.horizontal, 12).padding(.vertical, 6)
                             .foregroundStyle(filter == option ? .white : Palette.secondary)
                             .background(filter == option ? Palette.mint : .clear, in: Capsule())
@@ -142,12 +212,12 @@ struct FollowingView: View {
                         .foregroundStyle(Palette.mint)
                 }.buttonStyle(.plain).padding(.bottom, 10).accessibilityHint("Clear source filter")
             }
-            Divider()
             if posts.isEmpty {
                 VStack(alignment: .leading, spacing: 9) {
                     Text("No matching posts yet").font(AppFont.ui(17, weight: .semibold))
-                    Text("Following uses the original posts available in this project’s research.")
-                        .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+                    Text(selectedCompetitor == nil ? "Matching originals will appear as they become available in this project."
+                         : "This project hasn’t captured an original from this competitor yet.")
+                        .font(AppFont.ui(14)).foregroundStyle(Palette.secondary)
                     if businesses.isEmpty && store.projectTargets.isEmpty {
                         Button { showSources = false; store.showFollowingForm = true } label: { Label("Add source", systemImage: "plus") }
                             .buttonStyle(AppButtonStyle()).padding(.top, 5)
@@ -156,30 +226,32 @@ struct FollowingView: View {
                 Spacer()
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
+                    LazyVStack(spacing: 10) {
+                        let brands = businesses
                         ForEach(posts) { item in
-                            FollowingPostCard(store: store, item: item)
-                            Divider().accessibilityHidden(true)
+                            FollowingPostCard(store: store, item: item, officialURL: officialURL(for: item, in: brands),
+                                              wideMedia: wideMedia)
                         }
-                    }
+                    }.padding(.bottom, 16)
                 }
                 .id(selectedCompetitor ?? store.focusedTargetID?.uuidString ?? filter.rawValue)
                 .accessibilityIdentifier("following-timeline")
             }
-        }.frame(maxWidth: 720)
-            .padding(.horizontal, wide ? 26 : 20).padding(.top, 26)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.padding(.leading, wide ? 22 : 20).padding(.trailing, wide ? 10 : 20).padding(.top, 25)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
     }
 
     private var sourcePanel: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack {
-                Text("Your sources").font(AppFont.ui(16, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("Your sources").font(AppFont.ui(20, weight: .semibold)).tracking(-0.3).accessibilityAddTraits(.isHeader)
                 Spacer()
                 if showSources {
                     Button("Done") { showSources = false }.buttonStyle(.plain).keyboardShortcut(.cancelAction)
                 }
             }
+            Text("Accounts, topics and competitors for this project.")
+                .font(AppFont.ui(13)).foregroundStyle(Palette.secondary).lineSpacing(2)
             Button {
                 if showSources {
                     addAfterSources = true
@@ -188,7 +260,7 @@ struct FollowingView: View {
             } label: {
                 Label("Add source", systemImage: "plus")
                     .frame(maxWidth: .infinity)
-            }.buttonStyle(AppButtonStyle())
+            }.buttonStyle(AppButtonStyle()).tint(Palette.mint)
             if businesses.count + store.projectTargets.count >= 8 {
                 TextField("Find a source", text: $query).textFieldStyle(.roundedBorder)
             }
@@ -198,13 +270,31 @@ struct FollowingView: View {
                     if !businesses.isEmpty {
                         sourceGroup("Competitors", count: mapped.count, symbol: "building.2") {
                             ForEach(mapped) { business in
-                                sourceButton(business.name, selected: selectedCompetitor == business.id, symbol: "building.2",
-                                    subtitle: business.platforms.isEmpty ? business.publisherStatus :
-                                        business.platforms.map(\.rawValue).joined(separator: " · ")) {
-                                    store.focusedCompetitorID = business.id
-                                    store.focusedTargetID = nil
-                                    store.followingFilter = Filter.accounts.rawValue
-                                    showSources = false
+                                HStack(spacing: 4) {
+                                    sourceButton(business.name, selected: selectedCompetitor == business.id,
+                                        subtitle: business.platforms.isEmpty ? business.publisherStatus :
+                                            business.platforms.map(\.rawValue).joined(separator: " · ")) {
+                                        store.focusedCompetitorID = business.id
+                                        store.focusedTargetID = nil
+                                        store.selectedReference = nil
+                                        store.followingFilter = Filter.accounts.rawValue
+                                        showSources = false
+                                    } mark: {
+                                        FollowingBrandMark(name: business.name, officialURL: officialURL(for: business), size: 30)
+                                    }
+                                    Menu {
+                                        Button("Set official link…") {
+                                            officialLink = officialURL(for: business)?.absoluteString ?? ""
+                                            if showSources {
+                                                editAfterSources = business
+                                                showSources = false
+                                            } else {
+                                                editingBusiness = business
+                                            }
+                                        }
+                                    } label: { Image(systemName: "ellipsis").frame(width: 20) }
+                                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                                        .accessibilityLabel("Manage \(business.name)")
                                 }
                             }
                         }
@@ -213,9 +303,11 @@ struct FollowingView: View {
                     sources(kind: "Topics", symbol: "number", account: false)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             }
-        }.padding(17)
+        }.padding(16)
             .frame(maxHeight: .infinity, alignment: .top)
-            .background(Palette.sidebar.opacity(0.55))
+            .background(Palette.surface.opacity(0.56), in: RoundedRectangle(cornerRadius: 17))
+            .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(Palette.border.opacity(0.85)))
+            .padding(.top, 23).padding(.bottom, 17)
     }
 
     private func sources(kind: String, symbol: String, account: Bool) -> some View {
@@ -223,13 +315,19 @@ struct FollowingView: View {
         return sourceGroup(kind, count: targets.count, symbol: symbol) {
             ForEach(targets) { target in
                 HStack(spacing: 4) {
-                    sourceButton(target.displayName, selected: store.focusedTargetID == target.id,
-                        symbol: account ? target.platform.symbol : "number",
-                        subtitle: target.platform.rawValue) {
+                    sourceButton(target.displayName, selected: store.focusedTargetID == target.id, subtitle: target.platform.rawValue) {
                         store.focusedTargetID = target.id
                         store.focusedCompetitorID = nil
+                        store.selectedReference = nil
                         store.followingFilter = (account ? Filter.accounts : Filter.topics).rawValue
                         showSources = false
+                    } mark: {
+                        if account {
+                            FollowingBrandMark(name: target.displayName, avatarData: target.avatarData, size: 30)
+                        } else {
+                            Image(systemName: "number").font(.system(size: 12)).foregroundStyle(Palette.mint)
+                                .frame(width: 30, height: 30).background(Palette.mint.opacity(0.10), in: RoundedRectangle(cornerRadius: 8))
+                        }
                     }
                     Menu {
                         Button("Remove source", role: .destructive) { store.removeTarget(target.id) }
@@ -252,25 +350,37 @@ struct FollowingView: View {
         return DisclosureGroup(isExpanded: Binding(get: { groups.contains(title) }, set: {
             if $0 { groups.insert(title) } else { groups.remove(title) }
         })) {
-            VStack(spacing: 3) { content }.padding(.top, 6)
+            VStack(spacing: 3) { content }.padding(.top, 7)
         } label: {
             HStack(spacing: 7) {
-                Image(systemName: symbol).foregroundStyle(Palette.muted)
-                Text(title).font(AppFont.ui(12, weight: .semibold))
-                Text(count.formatted()).font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
+                Image(systemName: symbol).font(.system(size: 13)).foregroundStyle(Palette.secondary)
+                Text(title).font(AppFont.ui(14, weight: .semibold))
+                Text(count.formatted()).font(AppFont.ui(11, weight: .medium)).foregroundStyle(Palette.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 2).background(Palette.elevated, in: Capsule())
             }
-        }.tint(Palette.secondary)
+        }.padding(9).tint(Palette.secondary)
+            .background(Palette.background.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func sourceButton(_ name: String, selected: Bool, symbol: String, subtitle: String,
-                              action: @escaping () -> Void) -> some View {
+    private func officialURL(for business: Business) -> URL? {
+        ResearchSource.publicURL(store.project?.competitorLinks?[business.linkKey])
+            ?? ResearchSource.publicURL(business.product?.website)
+            ?? ResearchSource.publicURL(business.name)
+    }
+
+    private func officialURL(for item: ReferenceItem, in rows: [Business]? = nil) -> URL? {
+        (rows ?? businesses).first(where: { item.competitorIDs.contains($0.id) || $0.legacyIDs.contains(item.id) })
+            .flatMap { officialURL(for: $0) }
+    }
+
+    private func sourceButton<Mark: View>(_ name: String, selected: Bool, subtitle: String,
+                                         action: @escaping () -> Void, @ViewBuilder mark: () -> Mark) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Image(systemName: symbol).font(.system(size: 11)).foregroundStyle(Palette.mint)
-                    .frame(width: 23, height: 23).background(Palette.mint.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
+                mark()
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(name).font(AppFont.ui(12, weight: .medium)).lineLimit(1)
-                    Text(subtitle).font(AppFont.ui(10)).foregroundStyle(Palette.secondary).lineLimit(1)
+                    Text(name).font(AppFont.ui(14, weight: .semibold)).lineLimit(1)
+                    Text(subtitle).font(AppFont.ui(12)).foregroundStyle(Palette.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }.padding(.vertical, 6).padding(.horizontal, 5)
@@ -280,71 +390,160 @@ struct FollowingView: View {
     }
 }
 
-struct FollowingPostCard: View {
-    @Bindable var store: WorkspaceStore
-    let item: ReferenceItem
-    @State private var hovered = false
+@MainActor
+private final class FollowingLogoCache {
+    static let shared = FollowingLogoCache()
+    private let images = NSCache<NSURL, NSImage>()
+    private var pending: [URL: Task<NSImage?, Never>] = [:]
+    private var failures: [URL: Date] = [:]
 
-    var body: some View {
-        Button { store.selectedReference = item } label: {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(spacing: 10) {
-                    avatar
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(item.author).font(AppFont.ui(13, weight: .semibold)).lineLimit(1)
-                        HStack(spacing: 5) {
-                            Text(item.platform.rawValue)
-                            if let date = item.publicationDate ?? (item.canonicalPublicationID == nil ? item.createdAt : nil) {
-                                Text("·")
-                                Text(date, style: .relative).help(date.formatted())
-                            }
-                        }.font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
-                    }
-                }
-                if !item.title.isEmpty && item.hasSeparateHeadline {
-                    Text(item.title).font(AppFont.ui(16, weight: .semibold)).lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                if !item.excerpt.isEmpty && (!item.hasSeparateHeadline || !item.title.hasPrefix(item.excerpt)) {
-                    Text(item.readableBody).font(AppFont.ui(13)).foregroundStyle(item.hasSeparateHeadline ? Palette.secondary : Palette.text)
-                        .lineSpacing(3).lineLimit(5)
-                }
-                FollowingAttachment(item: item)
-                HStack(spacing: 12) {
-                    if let value = item.measuredLikes { metric(value, "heart", "Likes") }
-                    if let value = item.measuredComments { metric(value, "bubble", "Comments") }
-                    if let value = item.measuredShares { metric(value, "arrowshape.turn.up.right", "Shares") }
-                    if let value = item.measuredViews { metric(value, "chart.bar.xaxis", "Views") }
-                    if let value = item.measuredScore { metric(value, "arrow.up", "Score") }
-                    Spacer(minLength: 0)
-                }.font(AppFont.ui(11)).foregroundStyle(Palette.secondary)
-                    .frame(minHeight: 27).padding(.trailing, 76)
-            }.padding(.vertical, 15).padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityHint("Open publication detail")
-            .background(hovered ? Palette.elevated.opacity(0.65) : .clear)
-            .onHover { hovered = $0 }
-            .overlay(alignment: .bottomTrailing) {
-                HStack(spacing: 9) {
-                    IconButton(symbol: store.savedIDs.contains(item.id) ? "bookmark.fill" : "bookmark", label: "Save reference") {
-                        store.toggleSaved(item)
-                    }
-                    if let url = ResearchSource.publicURL(item.sourceURL) {
-                        Link(destination: url) {
-                            Image(systemName: "arrow.up.right").font(.system(size: 12)).frame(width: 25, height: 26)
-                        }.buttonStyle(.plain).accessibilityLabel("Open original")
-                    }
-                }.foregroundStyle(Palette.secondary).padding(.trailing, 10).padding(.bottom, 15)
-            }
+    func image(for link: URL) async -> NSImage? {
+        if let image = images.object(forKey: link as NSURL) { return image }
+        if let request = pending[link] { return await request.value }
+        if let failure = failures[link], Date().timeIntervalSince(failure) < 300 { return nil }
+        let request = Task { () -> NSImage? in
+            guard let client = try? ResearchClient(),
+                  let icon = try? await client.sourceIcon(link)
+            else { return nil }
+            return await ReferenceThumbnailCache.download(icon, maxPixels: 128)
+        }
+        pending[link] = request
+        let result = await request.value
+        pending[link] = nil
+        if let result {
+            images.countLimit = 100
+            images.setObject(result, forKey: link as NSURL)
+            failures[link] = nil
+        } else {
+            if failures.count >= 150 { failures.removeAll() }
+            failures[link] = Date()
+        }
+        return result
+    }
+}
+
+private struct FollowingBrandMark: View {
+    let name: String
+    var officialURL: URL?
+    var avatarData: Data?
+    let size: CGFloat
+    @State private var logo: NSImage?
+    @Environment(\.colorScheme) private var scheme
+
+    private var color: Color {
+        let colors = BrandColor.allCases
+        let hash = name.lowercased().unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
+        return colors[Int(UInt(bitPattern: hash) % UInt(colors.count))].color
     }
 
-    @ViewBuilder private var avatar: some View {
-        if let target = store.projectTargets.first(where: { $0.profileURL != nil && $0.platform == item.platform &&
-            SocialProfile.handle($0.profileURL) == item.author.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "@")) }) {
-            SourceAvatar(target: target, size: 29)
-        } else {
-            PlatformBadge(platform: item.platform, size: 29)
+    var body: some View {
+        Group {
+            if let image = avatarData.flatMap(NSImage.init(data:)) ?? logo {
+                Image(nsImage: image).resizable().scaledToFit()
+                    .background(Palette.surface)
+            } else {
+                Text(String(name.first(where: { $0.isLetter || $0.isNumber }) ?? "?").uppercased())
+                    .font(AppFont.ui(size * 0.45, weight: .semibold))
+                    .foregroundStyle(Color(hex: 0x33294A)).frame(width: size, height: size)
+                    .background(color.opacity(scheme == .dark ? 0.88 : 0.7))
+            }
+        }.frame(width: size, height: size)
+            .clipShape(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous))
+            .accessibilityHidden(true)
+            .task(id: officialURL) {
+                logo = nil
+                if avatarData == nil, let officialURL {
+                    let image = await FollowingLogoCache.shared.image(for: officialURL)
+                    if !Task.isCancelled { logo = image }
+                }
+            }
+    }
+}
+
+private struct FollowingPostIdentity: View {
+    let item: ReferenceItem
+    let officialURL: URL?
+    let avatarData: Data?
+    var detail = false
+
+    var body: some View {
+        HStack(spacing: 11) {
+            FollowingBrandMark(name: item.author, officialURL: officialURL, avatarData: avatarData, size: detail ? 44 : 38)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.author).font(AppFont.ui(detail ? 16 : 15, weight: .semibold)).lineLimit(1)
+                HStack(spacing: 5) {
+                    PlatformBadge(platform: item.platform, size: 14).accessibilityHidden(true)
+                    Text(item.platform.rawValue)
+                    if let date = item.publicationDate ?? (item.canonicalPublicationID == nil ? item.createdAt : nil) {
+                        Text("·")
+                        if detail { Text(date, format: .dateTime.month(.abbreviated).day().year()) }
+                        else { Text(date, style: .relative).help(date.formatted()) }
+                    }
+                }.font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+            }
         }
+    }
+}
+
+private struct FollowingPostCopy: View {
+    let item: ReferenceItem
+    var detail = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 7) {
+            if !item.title.isEmpty && item.hasSeparateHeadline {
+                Text(item.title).font(AppFont.ui(detail ? 24 : 18, weight: .semibold))
+                    .tracking(detail ? -0.45 : -0.2).lineLimit(detail ? nil : 3)
+            }
+            if !item.excerpt.isEmpty && (!item.hasSeparateHeadline || item.excerpt != item.title) {
+                Text(item.readableBody).font(AppFont.ui(detail ? 17 : 15))
+                    .foregroundStyle(!detail && item.hasSeparateHeadline ? Palette.secondary : Palette.text)
+                    .lineSpacing(detail ? 5 : 3).lineLimit(detail ? nil : 5)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct FollowingPostActions: View {
+    @Bindable var store: WorkspaceStore
+    let item: ReferenceItem
+    var detail = false
+    private var saved: Bool { store.savedIDs.contains(item.id) }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            if detail {
+                if let url = ResearchSource.publicURL(item.sourceURL) {
+                    Link(destination: url) { Label("Open original", systemImage: "arrow.up.right") }
+                        .buttonStyle(AppButtonStyle())
+                }
+                Button { store.toggleSaved(item) } label: {
+                    Label(saved ? "Saved" : "Save reference", systemImage: saved ? "bookmark.fill" : "bookmark")
+                }.buttonStyle(AppButtonStyle())
+            } else {
+                IconButton(symbol: saved ? "bookmark.fill" : "bookmark", label: saved ? "Remove saved reference" : "Save reference") {
+                    store.toggleSaved(item)
+                }
+                if let url = ResearchSource.publicURL(item.sourceURL) {
+                    Link(destination: url) {
+                        Image(systemName: "arrow.up.right").font(.system(size: 12)).frame(width: 25, height: 26)
+                    }.buttonStyle(.plain).accessibilityLabel("Open original")
+                }
+            }
+        }
+    }
+}
+
+private struct FollowingPostMetrics: View {
+    let item: ReferenceItem
+    var body: some View {
+        HStack(spacing: 12) {
+            if let value = item.measuredLikes { metric(value, "heart", "Likes") }
+            if let value = item.measuredComments { metric(value, "bubble", "Comments") }
+            if let value = item.measuredShares { metric(value, "arrowshape.turn.up.right", "Shares") }
+            if let value = item.measuredViews { metric(value, "chart.bar.xaxis", "Views") }
+            if let value = item.measuredScore { metric(value, "arrow.up", "Score") }
+        }.font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
     }
 
     private func metric(_ value: Int, _ symbol: String, _ label: String) -> some View {
@@ -353,43 +552,183 @@ struct FollowingPostCard: View {
     }
 }
 
-struct FollowingAttachment: View {
+private extension ReferenceItem {
+    var leadsWithMedia: Bool { platform == .instagram || platform == .tiktok }
+    func followingAvatar(in targets: [WatchTarget]) -> Data? {
+        let handle = author.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "@"))
+        return targets.first { $0.platform == platform && SocialProfile.handle($0.profileURL) == handle }?.avatarData
+    }
+}
+
+private struct FollowingPostCard: View {
+    @Bindable var store: WorkspaceStore
     let item: ReferenceItem
-    @State private var preview: NSImage?
+    let officialURL: URL?
+    let wideMedia: Bool
+    @State private var hovered = false
 
     var body: some View {
-        Group {
-            if let preview {
-                    Image(nsImage: preview).resizable().scaledToFit().frame(maxHeight: 330)
-                        .frame(maxWidth: .infinity)
-                        .background(Palette.elevated.opacity(0.55))
-                        .clipShape(RoundedRectangle(cornerRadius: 12))
-                        .overlay {
-                            if item.category == "Video" {
-                                Image(systemName: "play.fill").font(.system(size: 17, weight: .semibold))
-                                    .foregroundStyle(.white).frame(width: 43, height: 43)
-                                    .background(.black.opacity(0.66), in: Circle())
-                            }
-                        }
-            } else { compactVideo }
+        VStack(alignment: .leading, spacing: 0) {
+            Button { store.selectedReference = item } label: {
+                VStack(alignment: .leading, spacing: 11) {
+                    FollowingPostIdentity(item: item, officialURL: officialURL, avatarData: item.followingAvatar(in: store.projectTargets))
+                    FollowingPostContent(item: item, wideMedia: wideMedia)
+                }.padding(.top, 15).padding(.bottom, 8).padding(.horizontal, 16)
+                    .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHint("Open publication detail")
+            HStack {
+                FollowingPostMetrics(item: item)
+                Spacer(minLength: 0)
+                FollowingPostActions(store: store, item: item)
+            }.padding(.horizontal, 15).padding(.bottom, 10)
         }
-        .task(id: item.canonicalPublicationID ?? item.id) {
-            guard item.thumbnailURL != nil || item.category == "Video" else { return }
-            let key = item.sourceURL ?? item.id
-            preview = ReferenceThumbnailCache.shared.cached(key)
-            if preview == nil {
-                let loaded = await ReferenceThumbnailCache.shared.load(item, key: key)
-                if !Task.isCancelled { preview = loaded }
-            }
+        .background(hovered ? Palette.elevated.opacity(0.82) : Palette.surface.opacity(0.55),
+                    in: RoundedRectangle(cornerRadius: 15))
+        .overlay(RoundedRectangle(cornerRadius: 15).strokeBorder(Palette.border.opacity(0.82)).allowsHitTesting(false))
+        .onHover { hovered = $0 }
+    }
+}
+
+private struct FollowingPostDetail: View {
+    @Bindable var store: WorkspaceStore
+    let item: ReferenceItem
+    let officialURL: URL?
+    let wideMedia: Bool
+    let showsSources: Bool
+    let openSources: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack {
+                Button { store.selectedReference = nil } label: {
+                    Label("Back to Following", systemImage: "arrow.left")
+                }.buttonStyle(AppButtonStyle())
+                Spacer(minLength: 0)
+                if showsSources {
+                    Button(action: openSources) { Label("Sources", systemImage: "line.3.horizontal.decrease") }
+                        .buttonStyle(AppButtonStyle())
+                }
+            }.padding(.horizontal, 22).padding(.top, 23)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 15) {
+                    ViewThatFits(in: .horizontal) {
+                        HStack {
+                            identity
+                            Spacer(minLength: 20)
+                            FollowingPostActions(store: store, item: item, detail: true)
+                        }
+                        VStack(alignment: .leading, spacing: 12) {
+                            identity
+                            FollowingPostActions(store: store, item: item, detail: true)
+                        }
+                    }
+                    FollowingPostContent(item: item, detail: true, wideMedia: wideMedia)
+                    Divider()
+                    FollowingPostMetrics(item: item)
+                }.padding(19).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Palette.surface.opacity(0.55), in: RoundedRectangle(cornerRadius: 17))
+                    .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(Palette.border.opacity(0.9)).allowsHitTesting(false))
+                    .padding(.horizontal, 22).padding(.bottom, 22)
+            }.accessibilityIdentifier("following-post-detail")
         }
     }
 
-    @ViewBuilder private var compactVideo: some View {
-        if item.category == "Video" {
-            Label("Video", systemImage: "play.rectangle").font(AppFont.ui(12, weight: .medium))
-                .foregroundStyle(Palette.secondary)
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 7))
+    private var identity: some View {
+        FollowingPostIdentity(item: item, officialURL: officialURL,
+                              avatarData: item.followingAvatar(in: store.projectTargets), detail: true)
+    }
+}
+
+private struct FollowingPostContent: View {
+    let item: ReferenceItem
+    var detail = false
+    let wideMedia: Bool
+    @State private var attachmentRatio: CGFloat?
+
+    var body: some View {
+        let sideBySide = item.leadsWithMedia && wideMedia && (attachmentRatio.map { $0 < 1 } ?? item.hasVideo)
+        let layout = sideBySide
+            ? AnyLayout(HStackLayout(alignment: .top, spacing: detail ? 22 : 16))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: detail ? 15 : 11))
+        layout {
+            if item.leadsWithMedia { attachment(sideBySide: sideBySide) }
+            if detail { FollowingPostCopy(item: item, detail: true).textSelection(.enabled) }
+            else { FollowingPostCopy(item: item) }
+            if !item.leadsWithMedia { attachment(sideBySide: false) }
+        }
+    }
+
+    private func attachment(sideBySide: Bool) -> some View {
+        FollowingAttachment(item: item, detail: detail, onRatioChange: { attachmentRatio = $0 })
+            .frame(maxWidth: sideBySide ? (detail ? 330 : 276) : .infinity, alignment: .leading)
+    }
+}
+
+private struct FollowingAttachment: View {
+    let item: ReferenceItem
+    var detail = false
+    let onRatioChange: (CGFloat?) -> Void
+    @State private var preview: NSImage?
+    @State private var recordedVideo = false
+    @State private var playbackRatio: CGFloat?
+
+    private var isVideo: Bool { item.hasVideo || recordedVideo }
+    private var knownRatio: CGFloat? { isVideo || preview != nil ? ratio : nil }
+    private var ratio: CGFloat {
+        if let playbackRatio { return playbackRatio }
+        if let preview, preview.size.width > 0, preview.size.height > 0 {
+            return preview.size.width / preview.size.height
+        }
+        return item.leadsWithMedia ? 9.0 / 16 : 16.0 / 9
+    }
+
+    private var posterWidth: CGFloat {
+        if ratio < 1 { return detail ? 330 : 276 }
+        return isVideo ? .infinity : ratio * (detail ? 590 : 510)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if detail && isVideo {
+                Color.clear.aspectRatio(ratio, contentMode: .fit)
+                    .overlay {
+                        var video = item
+                        let _ = video.category = "Video"
+                        NativeReferenceMedia(reference: video, onAspectRatioChange: { playbackRatio = $0 })
+                    }.frame(maxWidth: ratio < 1 ? 330 : .infinity)
+                    .background(Palette.elevated)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if let preview {
+                Image(nsImage: preview).resizable().aspectRatio(ratio, contentMode: .fit)
+                    .frame(maxWidth: posterWidth)
+                    .clipShape(RoundedRectangle(cornerRadius: 13))
+                    .overlay {
+                        if isVideo {
+                            Image(systemName: "play.fill").font(.system(size: 17, weight: .semibold))
+                                .foregroundStyle(.white).frame(width: 43, height: 43)
+                                .background(.black.opacity(0.66), in: Circle())
+                                .accessibilityLabel("Video")
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            } else if isVideo {
+                Label("Video", systemImage: "play.rectangle").font(AppFont.ui(12, weight: .medium))
+                    .foregroundStyle(Palette.secondary).padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 7))
+            } else {
+                Color.clear.frame(height: 0).accessibilityHidden(true)
+            }
+        }
+        .onChange(of: knownRatio, initial: true) { _, newRatio in onRatioChange(newRatio) }
+        .task(id: item.sourceURL ?? item.id) {
+            guard item.thumbnailURL != nil || isVideo || item.platform == .x || item.category == "Image" else { return }
+            let key = item.sourceURL ?? item.id
+            let loaded = await ReferenceThumbnailCache.shared.load(item, key: key)
+            if !Task.isCancelled {
+                preview = loaded
+                recordedVideo = ReferenceThumbnailCache.shared.mediaType(key) == "video"
+            }
         }
     }
 }

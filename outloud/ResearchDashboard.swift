@@ -122,7 +122,7 @@ struct ResearchFeedTile: View {
     var body: some View {
         ZStack(alignment: visual ? .bottomLeading : .topLeading) {
             if visual {
-                ReferenceArtwork(reference: item, fillsFrame: true, loadsWhenVisible: true)
+                ReferenceArtwork(reference: item, fillsFrame: item.category != "Video", loadsWhenVisible: true)
                 LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .center, endPoint: .bottom)
                 VStack(alignment: .leading, spacing: 7) {
                     Text(item.title).font(AppFont.ui(14, weight: .semibold)).lineLimit(2)

@@ -124,6 +124,18 @@ struct ContentView: View {
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .outloudNewProject)) { _ in store.beginProjectCreation() }
+        .onReceive(NotificationCenter.default.publisher(for: .outloudImportProject)) { _ in
+            guard !store.showProjectForm, store.preparingProjectID == nil else { return }
+            store.chooseProjectArchive()
+        }
+        .alert("Import Project", isPresented: Binding(
+            get: { store.importProjectMessage != nil },
+            set: { if !$0 { store.importProjectMessage = nil } }
+        )) {
+            Button("OK") { store.importProjectMessage = nil }
+        } message: {
+            Text(store.importProjectMessage ?? "")
+        }
 
     }
 
@@ -140,6 +152,8 @@ struct ContentView: View {
                 Group {
                     if store.showProjectBrief, let project = store.project {
                         ProjectAboutView(store: store, project: project).id(project.id)
+                    } else if showingFollowing {
+                        FollowingView(store: store)
                     } else if let reference = store.selectedReference {
                         ReferenceDetail(store: store, reference: reference)
                     } else if store.isHydrating {
@@ -234,8 +248,14 @@ struct ContentView: View {
         return .opacity.combined(with: store.selectedReference == nil ? .offset(y: 5) : .offset(x: 12))
     }
 
+    private var showingFollowing: Bool {
+        store.area == .workspace && store.page == .following && !store.isHydrating
+            && !store.showProjectBrief && store.editingDraftID == nil
+    }
+
     private var workspaceContentID: String {
         if store.isHydrating { return "opening-workspace" }
+        if showingFollowing { return "following" }
         if !store.showProjectBrief && store.selectedReference == nil && (store.area == .home || showingDiscover) {
             return "research-feed"
         }
@@ -406,7 +426,7 @@ struct WorkspaceSidebar: View {
         }
     }
     private func navigationRow(_ page: WorkspacePage) -> some View {
-        row(page.rawValue, symbol: page.symbol, selected: !store.showProjectBrief && store.area == .workspace && store.page == page && store.selectedReference == nil && store.editingDraftID == nil) { store.navigate(page) }
+        row(page.rawValue, symbol: page.symbol, selected: !store.showProjectBrief && store.area == .workspace && store.page == page && (store.selectedReference == nil || page == .following) && store.editingDraftID == nil) { store.navigate(page) }
     }
     private func row(_ title: String, symbol: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { rowLabel(title, symbol: symbol, selected: selected) }

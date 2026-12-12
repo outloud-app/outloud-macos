@@ -366,7 +366,8 @@ struct ProjectWelcomeView: View {
             HStack {
                 Link("Support", destination: SupportLinks.contact).foregroundStyle(.secondary)
                 Spacer()
-                Text("⌘⇧N  New project").foregroundStyle(.tertiary)
+                Button("Import project…") { store.chooseProjectArchive() }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
             }.font(.system(size: 11)).padding(.top, 18)
         }
         .padding(.horizontal, 40).padding(.bottom, 28)
@@ -496,7 +497,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
             let old = ProjectWindowMorph.transitionOrigin ?? window.frame
             window.contentMinSize = .zero
             window.contentMaxSize = NSSize(width: 10000, height: 10000)
-            let size = preparing ? NSSize(width: 432, height: 555) : creating ? NSSize(width: 850, height: 720)
+            let size = preparing ? NSSize(width: 422, height: 443) : creating ? NSSize(width: 850, height: 720)
                 : choosing ? NSSize(width: 520, height: 650) : NSSize(width: 1280, height: 820)
             var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
             // SwiftUI reserves the hidden title-bar safe area around fixed content.

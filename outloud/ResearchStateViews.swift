@@ -134,81 +134,122 @@ private struct ReferencePlayerView: NSViewRepresentable {
 
 struct NativeReferenceMedia: View {
     let reference: ReferenceItem
+    var onAspectRatioChange: ((CGFloat) -> Void)?
     @State private var player: AVPlayer?
-    @State private var embedFailed = false
-    @State private var checkingPlayback = false
-    @State private var startedPlayback = false
+    @State private var webURL: URL?
+    @State private var webReady = false
+    @State private var didRequestPlay = false
+    @State private var unavailable = false
 
     var body: some View {
-        Group {
+        ZStack {
             if let player {
-                if startedPlayback {
-                    ReferencePlayerView(player: player)
-                } else {
-                    ReferenceArtwork(reference: reference)
-                        .overlay {
-                            Button {
-                                startedPlayback = true
-                                player.play()
-                            } label: {
-                                Image(systemName: "play.fill").font(.system(size: 23, weight: .semibold))
-                                    .foregroundStyle(.white).frame(width: 62, height: 62)
-                                    .background(.black.opacity(0.65), in: Circle())
-                            }.buttonStyle(.plain).accessibilityLabel("Play video")
-                        }
+                ReferencePlayerView(player: player)
+            } else if let webURL {
+                PlatformMediaEmbed(url: webURL) { webReady = true } onFailure: { showOriginal() }
+                    .opacity(webReady ? 1 : 0.01)
+                    .task(id: webURL) {
+                        try? await Task.sleep(for: .seconds(10))
+                        if !Task.isCancelled && !webReady && reference.platform == .tiktok { showOriginal() }
+                    }
+                if !webReady && reference.platform == .tiktok {
+                    poster.allowsHitTesting(false)
                 }
-            } else if checkingPlayback || reference.category != "Video" || reference.isExample {
-                ReferenceArtwork(reference: reference)
-            } else if !embedFailed, reference.platform == .tiktok,
-                      let url = PlatformMediaEmbed.tiktokURL(reference.sourceURL, controls: true) {
-                PlatformMediaEmbed(url: url) { embedFailed = true }
             } else {
-                ReferenceArtwork(reference: reference)
-                    .overlay(alignment: .bottom) {
+                poster
+            }
+        }
+        .background(Palette.elevated)
+        .task(id: didRequestPlay) {
+            if didRequestPlay { await startPlayback() }
+        }
+        .onDisappear { player?.pause() }
+    }
+
+    private var poster: some View {
+        ReferenceArtwork(reference: reference)
+            .overlay {
+                if reference.hasVideo, !reference.isExample {
+                    if unavailable {
                         if let original = ResearchSource.publicURL(reference.sourceURL) {
                             Link(destination: original) {
                                 Label("Watch on \(reference.platform.rawValue)", systemImage: "arrow.up.right")
-                            }.buttonStyle(AppButtonStyle()).padding(14)
+                            }.buttonStyle(AppButtonStyle(primary: true))
                         }
+                    } else if didRequestPlay {
+                        ProgressView().controlSize(.regular).tint(.white)
+                            .frame(width: 58, height: 58).background(.black.opacity(0.65), in: Circle())
+                            .accessibilityLabel("Loading video")
+                    } else {
+                        Button { didRequestPlay = true } label: {
+                            Image(systemName: "play.fill").font(.system(size: 21, weight: .semibold))
+                                .offset(x: 1).foregroundStyle(.white).frame(width: 62, height: 62)
+                                .background(.black.opacity(0.66), in: Circle())
+                                .overlay(Circle().strokeBorder(.white.opacity(0.5)))
+                        }.buttonStyle(.plain).accessibilityLabel("Play video")
                     }
+                }
             }
-        }.task(id: reference.id) {
-            player = nil
-            embedFailed = false
-            startedPlayback = false
-            guard reference.category == "Video", !reference.isExample else { return }
-            checkingPlayback = true
-            defer { checkingPlayback = false }
-            let initial = ResearchSource.publicURL(reference.videoURL)
-            var candidate: AVPlayer?
-            if let initial {
-                candidate = await readyPlayer(initial)
-            }
-            if candidate == nil, !Task.isCancelled, reference.platform == .instagram,
-               let original = reference.sourceURL, let client = try? ResearchClient(),
-               let refreshed = try? await client.preview(original, includeVideo: true),
-               let url = ResearchSource.publicURL(refreshed.video), url != initial {
-                candidate = await readyPlayer(url)
-            }
-            guard let candidate, !Task.isCancelled else { return }
+    }
+
+    private func startPlayback() async {
+        let direct = ResearchSource.publicURL(reference.videoURL)
+        var candidate: AVPlayer?
+        if let direct { candidate = await readyPlayer(direct) }
+        if candidate == nil, [.instagram, .x].contains(reference.platform), !Task.isCancelled,
+           let original = reference.sourceURL, let client = try? ResearchClient(),
+           let refreshed = try? await client.preview(original, includeVideo: true),
+           let asset = ResearchSource.publicURL(refreshed.video), asset != direct {
+            candidate = await readyPlayer(asset)
+        }
+        guard !Task.isCancelled else { return }
+        if let candidate {
             player = candidate
-            checkingPlayback = false
-            for await _ in NotificationCenter.default.notifications(named: .AVPlayerItemFailedToPlayToEndTime, object: candidate.currentItem) {
-                if !Task.isCancelled { player = nil }
+            candidate.play()
+            if let update = onAspectRatioChange, let asset = candidate.currentItem?.asset,
+               let tracks = try? await asset.loadTracks(withMediaType: .video), let track = tracks.first,
+               let (size, transform) = try? await track.load(.naturalSize, .preferredTransform) {
+                let displaySize = size.applying(transform)
+                let ratio = abs(displaySize.width / displaySize.height)
+                if ratio.isFinite && ratio > 0 { update(ratio) }
+            }
+            for await _ in NotificationCenter.default.notifications(named: .AVPlayerItemFailedToPlayToEndTime,
+                                                                       object: candidate.currentItem) {
+                if !Task.isCancelled { player = nil; loadOfficialPlayer() }
                 return
             }
-        }.onDisappear { player?.pause(); player = nil }
+        } else {
+            loadOfficialPlayer()
+        }
     }
+
+    private func loadOfficialPlayer() {
+        switch reference.platform {
+        case .tiktok:
+            webURL = PlatformMediaEmbed.tiktokURL(reference.sourceURL, controls: true, autoplay: true)
+        case .instagram:
+            // Instagram's official embed exposes its own player controls.
+            webReady = true
+            webURL = PlatformMediaEmbed.instagramURL(reference.sourceURL)
+        default: break
+        }
+        if webURL == nil { showOriginal() }
+    }
+
+    private func showOriginal() {
+        unavailable = true
+        webURL = nil
+    }
+
     private func readyPlayer(_ url: URL) async -> AVPlayer? {
         let candidate = AVPlayer(url: url)
-        for _ in 0..<24 {
+        for _ in 0..<16 {
             if Task.isCancelled || candidate.currentItem?.status == .failed { return nil }
             if candidate.currentItem?.status == .readyToPlay { return candidate }
-            try? await Task.sleep(for: .milliseconds(200))
+            try? await Task.sleep(for: .milliseconds(150))
         }
         return nil
     }
-
 }
 
 struct ReferenceMetrics: View {

@@ -30,6 +30,7 @@ final class WorkspaceStore {
     var showSettings = false
     var showFollowingForm = false
     var persistenceError: String?
+    var importProjectMessage: String?
     var isResearching: Bool { researchingProjectID != nil && researchingProjectID == selectedProjectID }
     var researchingProjectID: UUID?
     var researchErrors: [UUID: String] = [:]
@@ -80,7 +81,13 @@ final class WorkspaceStore {
     var projectTargets: [WatchTarget] { watchTargets.filter { $0.projectID == selectedProjectID } }
 
     private func restore(_ snapshot: WorkspaceSnapshot) {
-        projects = snapshot.projects
+        projects = snapshot.projects.map { project in
+            var updated = project
+            if let values = project.competitors {
+                updated.competitors = CompetitorNames.parse(values.joined(separator: "\n"))
+            }
+            return updated
+        }
         selectedProjectID = projects.contains(where: { $0.id == snapshot.selectedProjectID })
             ? snapshot.selectedProjectID : projects.first?.id
         references = snapshot.references
@@ -102,6 +109,67 @@ final class WorkspaceStore {
             persistenceError = "Changes couldn't be saved: \(error.localizedDescription)"
             return false
         }
+    }
+
+    func chooseProjectArchive() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.json]
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.prompt = "Import"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let size = try url.resourceValues(forKeys: [.fileSizeKey]).fileSize ?? 0
+            guard size > 0, size <= 30_000_000 else { throw CocoaError(.fileReadTooLarge) }
+            let snapshot = try JSONDecoder().decode(WorkspaceSnapshot.self, from: Data(contentsOf: url))
+            if let existing = try importProject(snapshot) {
+                importProjectMessage = "\(existing.name) is already in Recent projects."
+            }
+        } catch {
+            importProjectMessage = persistenceError ?? "Couldn’t import this project file."
+        }
+    }
+
+    @discardableResult
+    func importProject(_ archive: WorkspaceSnapshot) throws -> Project? {
+        guard archive.version == 1, archive.projects.count == 1, var project = archive.projects.first,
+              !project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              archive.references.allSatisfy({ $0.projectID == project.id }),
+              archive.drafts.allSatisfy({ $0.projectID == project.id }),
+              archive.watchTargets.allSatisfy({ $0.projectID == project.id }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        if let existing = projects.first(where: { $0.id == project.id }) { return existing }
+        let ids = Set(archive.references.map(\.id))
+        let draftsIDs = Set(archive.drafts.map(\.id))
+        let targetsIDs = Set(archive.watchTargets.map(\.id))
+        guard ids.count == archive.references.count, draftsIDs.count == archive.drafts.count,
+              targetsIDs.count == archive.watchTargets.count,
+              ids.isDisjoint(with: references.map(\.id)), draftsIDs.isDisjoint(with: drafts.map(\.id)),
+              targetsIDs.isDisjoint(with: watchTargets.map(\.id)),
+              archive.savedIDs.isSubset(of: ids),
+              archive.drafts.allSatisfy({ $0.referenceID.map(ids.contains) ?? true }) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        project.remoteResearchID = nil
+        project.initialResearchPending = false
+        if let supplied = project.competitors {
+            project.competitors = CompetitorNames.parse(supplied.joined(separator: "\n"))
+        }
+        projects.insert(project, at: 0)
+        references.append(contentsOf: archive.references)
+        drafts.append(contentsOf: archive.drafts)
+        watchTargets.append(contentsOf: archive.watchTargets)
+        savedIDs.formUnion(archive.savedIDs)
+        guard persist() else {
+            projects.removeFirst()
+            references.removeLast(archive.references.count)
+            drafts.removeLast(archive.drafts.count)
+            watchTargets.removeLast(archive.watchTargets.count)
+            savedIDs.subtract(archive.savedIDs)
+            throw CocoaError(.fileWriteUnknown)
+        }
+        return nil
     }
 
     func selectProject(_ id: UUID) {
@@ -506,26 +574,53 @@ final class WorkspaceStore {
         persist()
     }
 
+    enum SourceIssue: LocalizedError {
+        case noProject, invalid, profile(Platform), duplicate, limit, storage
+        var errorDescription: String? {
+            switch self {
+            case .noProject: "Open a project before adding a source."
+            case .invalid: "Enter a name or link with up to 160 characters."
+            case .profile(.x): "Enter an X username like @wirebuilds or a profile link such as x.com/wirebuilds."
+            case .profile(let platform): "Enter a public \(platform.rawValue) username or profile link."
+            case .duplicate: "This source is already in Following for this project."
+            case .limit: "This project has reached its 100-source limit."
+            case .storage: "The source couldn’t be saved. Try again."
+            }
+        }
+    }
+
     @discardableResult
     func addTarget(name: String, platform: Platform, isAccount: Bool? = nil) -> Bool {
-        guard let projectID = selectedProjectID else { return false }
+        (try? saveTarget(name: name, platform: platform, isAccount: isAccount)) != nil
+    }
+
+    func saveTarget(name: String, platform: Platform, isAccount: Bool? = nil) throws {
+        guard let projectID = selectedProjectID, let index = projects.firstIndex(where: { $0.id == projectID }) else {
+            throw SourceIssue.noProject
+        }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty, name.count <= 160,
-              watchTargets.filter({ $0.projectID == projectID }).count < 100 else { return false }
-        let profile = isAccount == false ? nil : SocialProfile.resolve(name, platform: platform)
-        if isAccount == true && profile == nil { return false }
-        guard !watchTargets.contains(where: { target in
-            target.projectID == projectID && target.platform == (profile?.platform ?? platform)
+        guard !name.isEmpty, name.count <= 160, !name.contains(where: { $0.isNewline }) else { throw SourceIssue.invalid }
+        guard projectTargets.count < 100 else { throw SourceIssue.limit }
+        // Older programmatic callers use explicit handles or links for accounts and plain text for topics.
+        let profile = (isAccount == true || isAccount == nil && (name.hasPrefix("@") || name.contains("/")))
+            ? SocialProfile.resolve(name, platform: platform) : nil
+        if isAccount == true && profile == nil { throw SourceIssue.profile(platform) }
+        guard !projectTargets.contains(where: { target in
+            target.platform == (profile?.platform ?? platform)
                 && (profile == nil
                     ? target.profileURL == nil && target.name.caseInsensitiveCompare(name) == .orderedSame
                     : target.profileURL != nil && SocialProfile.handle(target.profileURL) == SocialProfile.handle(profile?.url.absoluteString))
-        }) else { return false }
+        }) else { throw SourceIssue.duplicate }
         let target = WatchTarget(projectID: projectID, name: name, platform: profile?.platform ?? platform, profileURL: profile?.url.absoluteString)
+        let previous = projects[index].followedSourcesChanged
         watchTargets.append(target)
-        if let index = projects.firstIndex(where: { $0.id == projectID }) { projects[index].followedSourcesChanged = true }
-        persist()
+        projects[index].followedSourcesChanged = true
+        guard persist() else {
+            watchTargets.removeLast()
+            projects[index].followedSourcesChanged = previous
+            throw SourceIssue.storage
+        }
         Task { await cacheSourceAvatar(target.id) }
-        return true
     }
 
     func cacheSourceAvatars() async {
@@ -550,6 +645,15 @@ final class WorkspaceStore {
         if focusedTargetID == id { focusedTargetID = nil }
         if let index = projects.firstIndex(where: { $0.id == removed.projectID }) { projects[index].followedSourcesChanged = true }
         persist()
+    }
+
+    func setCompetitorLink(_ link: URL?, for identity: String) {
+        guard let index = projects.firstIndex(where: { $0.id == selectedProjectID }) else { return }
+        let previous = projects[index].competitorLinks
+        var links = previous ?? [:]
+        links[identity] = link?.absoluteString
+        projects[index].competitorLinks = links.isEmpty ? nil : links
+        if !persist() { projects[index].competitorLinks = previous }
     }
 
     func references(for target: WatchTarget) -> [ReferenceItem] {

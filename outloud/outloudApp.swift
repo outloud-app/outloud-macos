@@ -10,6 +10,7 @@ import SwiftUI
 extension Notification.Name {
     static let outloudCloseProject = Notification.Name("OutloudCloseProject")
     static let outloudNewProject = Notification.Name("OutloudNewProject")
+    static let outloudImportProject = Notification.Name("OutloudImportProject")
     static let outloudShowSettings = Notification.Name("OutloudShowSettings")
     static let outloudWorkspaceAction = Notification.Name("OutloudWorkspaceAction")
     static let outloudExitFullScreen = Notification.Name("OutloudExitFullScreen")
@@ -50,6 +51,7 @@ struct outloudApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Project…") { NotificationCenter.default.post(name: .outloudNewProject, object: nil) }
                     .keyboardShortcut("n", modifiers: [.command, .shift])
+                Button("Import Project…") { NotificationCenter.default.post(name: .outloudImportProject, object: nil) }
                 Button("Close Project") { NotificationCenter.default.post(name: .outloudCloseProject, object: nil) }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
             }

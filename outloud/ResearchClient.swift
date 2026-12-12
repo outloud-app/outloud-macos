@@ -129,7 +129,14 @@ struct ResearchSource: Decodable {
         let views: Int?; let plays: Int?; let likes: Int?; let comments: Int?; let score: Int?
         let provider: String?; let checked_at: String?; let shares: Int?
     }
-    struct Media: Decodable { let type: String; let url: String?; let poster: String? }
+    struct Media: Decodable {
+        let type: String
+        let url: String?
+        let poster: String?
+        var thumbnail: URL? {
+            ResearchSource.publicURL(poster) ?? (type == "image" ? ResearchSource.publicURL(url) : nil)
+        }
+    }
     struct Analysis: Decodable { let problem_quote: String?; let product_problem: String?; let transcript: String? }
 
     func reference(projectID: UUID, conversation: Bool? = nil) -> ReferenceItem? {
@@ -157,7 +164,7 @@ struct ResearchSource: Decodable {
         item.conversationSignalType = conversation_signal?.type
         item.matchedTopics = matched_terms
         item.matchTier = match_tier.flatMap(ResearchMatchTier.init(rawValue:))
-        item.thumbnailURL = Self.publicURL(media?.poster ?? (media?.type == "image" ? media?.url : nil))?.absoluteString
+        item.thumbnailURL = media?.thumbnail?.absoluteString
         item.videoURL = media?.type == "video" ? Self.publicURL(media?.url)?.absoluteString : nil
         item.transcript = analysis?.transcript
         if let metrics, !(metrics.provider ?? "").isEmpty, !(metrics.checked_at ?? "").isEmpty {
@@ -276,6 +283,7 @@ struct ResearchClient {
     struct ThumbnailReply: Decodable {
         let thumbnail: String?
         let video: String?
+        let media_type: String?
         let unavailable: Bool?
     }
     private struct PreviewRequest: Encodable {
@@ -284,10 +292,17 @@ struct ResearchClient {
     }
     func preview(_ url: String, includeVideo: Bool = false) async throws -> ThumbnailReply {
         try await request("desktop/sources/thumbnail",
-            body: JSONEncoder().encode(PreviewRequest(url: url, include_video: includeVideo)))
+            body: JSONEncoder().encode(PreviewRequest(url: url, include_video: includeVideo)), researchContract: true)
     }
     func metadata(_ url: String) async throws -> Metadata {
         try await request("desktop/metadata", body: JSONEncoder().encode(["url":url]))
+    }
+
+    private struct SourceIcon: Decodable { let icon: String? }
+    func sourceIcon(_ url: URL) async throws -> String? {
+        let reply: SourceIcon = try await request("desktop/sources/icon", body: JSONEncoder().encode(["url":url.absoluteString]),
+                                                 deadline: Date().addingTimeInterval(8))
+        return reply.icon
     }
 
     func prepare(_ project: Project, targets: [WatchTarget] = []) async throws -> String {

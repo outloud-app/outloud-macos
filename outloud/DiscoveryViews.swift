@@ -7,10 +7,12 @@ final class ReferenceThumbnailCache {
     private let images = NSCache<NSString, NSImage>()
     private var pending: [String: Task<NSImage?, Never>] = [:]
     private var failedAt: [String: Date] = [:]
+    private var mediaTypes: [String: String] = [:]
 
     private init() { images.countLimit = 180 }
 
     func cached(_ key: String) -> NSImage? { images.object(forKey: key as NSString) }
+    func mediaType(_ key: String) -> String? { mediaTypes[key] }
 
     func load(_ reference: ReferenceItem, key: String) async -> NSImage? {
         if let image = cached(key) { return image }
@@ -19,15 +21,19 @@ final class ReferenceThumbnailCache {
             return nil
         }
         let task = Task<NSImage?, Never> {
-            if let image = await download(reference.thumbnailURL) { return image }
+            if let image = await Self.download(reference.thumbnailURL) { return image }
             guard let original = reference.sourceURL,
                   let client = try? ResearchClient(),
-                  let refreshed = try? await client.preview(original, includeVideo: reference.platform == .instagram) else {
+                  let refreshed = try? await client.preview(original) else {
                 return nil
             }
             if refreshed.unavailable == true { return nil }
+            if let type = refreshed.media_type {
+                if mediaTypes.count >= 500 { mediaTypes.removeAll() }
+                mediaTypes[key] = type
+            }
             guard refreshed.thumbnail != reference.thumbnailURL else { return nil }
-            return await download(refreshed.thumbnail)
+            return await Self.download(refreshed.thumbnail)
         }
         pending[key] = task
         let result = await task.value
@@ -42,15 +48,16 @@ final class ReferenceThumbnailCache {
         return result
     }
 
-    private func download(_ raw: String?) async -> NSImage? {
+    static func download(_ raw: String?, maxPixels: Int = 900) async -> NSImage? {
         guard let url = ResearchSource.publicURL(raw) else { return nil }
-        if let expiration = URLComponents(url: url, resolvingAgainstBaseURL: false)?
-            .queryItems?.first(where: { $0.name == "x-expires" })?.value.flatMap(Double.init),
-           expiration <= Date().timeIntervalSince1970 {
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let seconds = items.first(where: { $0.name == "x-expires" })?.value.flatMap(Double.init)
+        let hexSeconds = items.first(where: { $0.name == "oe" })?.value.flatMap { Int($0, radix: 16) }.map(Double.init)
+        if let expires = seconds ?? hexSeconds, expires <= Date().timeIntervalSince1970 {
             return nil
         }
         var request = URLRequest(url: url)
-        request.timeoutInterval = 8
+        request.timeoutInterval = 4
         guard let (data, response) = try? await URLSession.shared.data(for: request),
               let http = response as? HTTPURLResponse, http.statusCode == 200,
               http.mimeType?.hasPrefix("image/") == true, data.count <= 12_000_000 else { return nil }
@@ -60,7 +67,7 @@ final class ReferenceThumbnailCache {
                 kCGImageSourceCreateThumbnailFromImageAlways: true,
                 kCGImageSourceCreateThumbnailWithTransform: true,
                 kCGImageSourceShouldCacheImmediately: true,
-                kCGImageSourceThumbnailMaxPixelSize: 900
+                kCGImageSourceThumbnailMaxPixelSize: maxPixels
             ] as CFDictionary
             return CGImageSourceCreateThumbnailAtIndex(source, 0, options)
         }.value
@@ -100,6 +107,13 @@ struct ReferenceArtwork: View {
             ZStack {
                 Palette.elevated
                 if let image = image ?? ReferenceThumbnailCache.shared.cached(key) {
+                    if reference.category == "Video" && !fillsFrame && image.size.height > 0 &&
+                        geometry.size.height > 0 &&
+                        abs(image.size.width / image.size.height - geometry.size.width / geometry.size.height) > 0.08 {
+                        Image(nsImage: image).resizable().scaledToFill()
+                            .frame(width: geometry.size.width, height: geometry.size.height)
+                            .blur(radius: 24).overlay(.black.opacity(0.32))
+                    }
                     Image(nsImage: image).resizable()
                         .aspectRatio(contentMode: fillsFrame ? .fill : .fit)
                         .frame(width: geometry.size.width, height: geometry.size.height)

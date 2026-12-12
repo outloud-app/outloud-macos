@@ -80,6 +80,7 @@ struct Project: Identifiable, Codable, Equatable {
     var initialResearchPending: Bool?
     var followedSourcesChanged: Bool?
     var researchState: ResearchProjectState?
+    var competitorLinks: [String: String]?
 }
 
 struct ResearchProjectState: Codable, Equatable {
@@ -161,6 +162,13 @@ struct ReferenceItem: Identifiable, Codable, Equatable {
             .replacingOccurrences(of: "\n{3,}", with: "\n\n", options: .regularExpression)
     }
 
+    var hasVideo: Bool {
+        if category == "Video" || videoURL != nil { return true }
+        let path = URL(string: sourceURL ?? "")?.path ?? ""
+        return (platform == .instagram && (path.hasPrefix("/reel/") || path.hasPrefix("/reels/")))
+            || (platform == .tiktok && path.contains("/video/"))
+    }
+
     var isIndexedOnly: Bool {
         guard let sectionMemberships, !sectionMemberships.isEmpty else { return false }
         return sectionMemberships.values.allSatisfy { $0.retrieval_status != "verified_original" }
@@ -201,34 +209,53 @@ enum SocialProfile {
 
     static func resolve(_ name: String, platform: Platform) -> (url: URL, platform: Platform)? {
         let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        var raw = value
-        if value.hasPrefix("@"), value.dropFirst().range(of: "^[A-Za-z0-9._-]{1,80}$", options: .regularExpression) != nil {
-            let base: String
-            switch platform {
-            case .x: base = "https://x.com/"
-            case .instagram: base = "https://www.instagram.com/"
-            case .tiktok: base = "https://www.tiktok.com/@"
-            case .reddit: base = "https://www.reddit.com/user/"
-            default: return nil
-            }
-            raw = base + value.dropFirst()
-        } else if !raw.contains("://") { raw = "https://" + raw }
-        guard let url = URL(string: raw), url.scheme == "https", url.user == nil, url.password == nil,
-              url.port == nil, let host = url.host?.lowercased().replacingOccurrences(of: "www.", with: "") else { return nil }
-        let path = url.pathComponents.filter { $0 != "/" }
-        if ["reddit.com", "old.reddit.com"].contains(host), path.count == 2,
-           ["u", "user"].contains(path[0]), path[1].range(of: "^[A-Za-z0-9_-]{3,20}$", options: .regularExpression) != nil {
-            return (URL(string: "https://www.reddit.com/user/" + path[1]) ?? url, .reddit)
+        let bare = value.hasPrefix("@") ? String(value.dropFirst()) : value
+        if !value.contains("/") && !value.contains(":"), let url = profileURL(bare, platform: platform),
+           !["x.com", "twitter.com", "instagram.com", "tiktok.com", "reddit.com"].contains(bare.lowercased()) {
+            return (url, platform)
         }
-        guard path.count == 1, let handle = path.first, !["home", "explore", "accounts", "login", "p", "reel", "search", "i"].contains(handle.lowercased()) else { return nil }
-        let detected: Platform
+
+        let address = value.contains("://") ? value : "https://" + value
+        guard let input = URL(string: address), input.scheme?.lowercased() == "https",
+              input.user == nil, input.password == nil, input.port == nil,
+              let host = input.host?.lowercased() else { return nil }
+        let path = input.path.split(separator: "/").map(String.init)
+        let resolvedPlatform: Platform
+        let account: String
         switch host {
-        case "x.com", "twitter.com": detected = .x
-        case "instagram.com": detected = .instagram
-        case "tiktok.com" where handle.hasPrefix("@"): detected = .tiktok
+        case "x.com", "www.x.com", "twitter.com", "www.twitter.com", "mobile.twitter.com":
+            guard path.count == 1, let handle = path.first else { return nil }
+            resolvedPlatform = .x; account = handle
+        case "instagram.com", "www.instagram.com":
+            guard path.count == 1, let handle = path.first else { return nil }
+            resolvedPlatform = .instagram; account = handle
+        case "tiktok.com", "www.tiktok.com":
+            guard path.count == 1, let handle = path.first, handle.hasPrefix("@") else { return nil }
+            resolvedPlatform = .tiktok; account = String(handle.dropFirst())
+        case "reddit.com", "www.reddit.com", "old.reddit.com":
+            guard path.count == 2, ["u", "user"].contains(path[0]) else { return nil }
+            resolvedPlatform = .reddit; account = path[1]
         default: return nil
         }
-        return (url, detected)
+        guard let url = profileURL(account, platform: resolvedPlatform) else { return nil }
+        return (url, resolvedPlatform)
+    }
+
+    private static func profileURL(_ handle: String, platform: Platform) -> URL? {
+        let base: String
+        let pattern: String
+        switch platform {
+        case .x: base = "https://x.com/"; pattern = "^[A-Za-z0-9_]{1,15}$"
+        case .instagram: base = "https://www.instagram.com/"; pattern = "^[A-Za-z0-9_.]{1,30}$"
+        case .tiktok: base = "https://www.tiktok.com/@"; pattern = "^[A-Za-z0-9_.]{1,24}$"
+        case .reddit: base = "https://www.reddit.com/user/"; pattern = "^[A-Za-z0-9_-]{3,20}$"
+        default: return nil
+        }
+        let reserved = ["accounts", "about", "compose", "explore", "home", "i", "intent",
+                        "login", "messages", "notifications", "p", "reel", "search", "settings", "signup"]
+        guard handle.range(of: pattern, options: .regularExpression) != nil,
+              !reserved.contains(handle.lowercased()) else { return nil }
+        return URL(string: base + handle.lowercased())
     }
 }
 
@@ -281,8 +308,13 @@ enum ResearchKeywords {
 enum CompetitorNames {
     static func parse(_ value: String) -> [String] {
         var seen = Set<String>()
-        return value.components(separatedBy: .newlines).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+        return value.components(separatedBy: .newlines)
+            .flatMap { line in
+                if line.contains("://") && !line.contains(", ") && !line.contains("，") { return [line] }
+                return line.replacingOccurrences(of: "，", with: ",").components(separatedBy: ",")
+            }
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty && seen.insert($0.folding(options: [.caseInsensitive], locale: nil)).inserted }
     }
 }
 

@@ -223,6 +223,16 @@ struct WorkspaceChecks {
         let iconReload = WorkspaceStore(storageURL: directory.appendingPathComponent("icons.json"))
         precondition(iconReload.project?.iconData == nil && iconReload.project?.iconURL == nil && iconReload.project?.iconCustomized == true)
         precondition(CompetitorNames.parse("Alpha\nBeta\nGamma\nDelta\nEpsilon\nAlpha").count == 5)
+        precondition(CompetitorNames.parse("TrendIQ, ChartScanner\nTrendIQ") == ["TrendIQ", "ChartScanner"])
+        try iconReload.saveTarget(name: "wirebuilds", platform: .x, isAccount: true)
+        precondition(iconReload.projectTargets.last?.profileURL == "https://x.com/wirebuilds")
+        do {
+            try iconReload.saveTarget(name: "https://twitter.com/WireBuilds", platform: .x, isAccount: true)
+            preconditionFailure("Aliases for the same X profile should be rejected as duplicates")
+        } catch WorkspaceStore.SourceIssue.duplicate {}
+        let officialLink = URL(string: "https://example.com/product")!
+        iconReload.setCompetitorLink(officialLink, for: "peer")
+        precondition(WorkspaceStore(storageURL: directory.appendingPathComponent("icons.json")).project?.competitorLinks?["peer"] == officialLink.absoluteString)
         precondition(SocialProfile.resolve("@designer", platform: .instagram)?.url.absoluteString == "https://www.instagram.com/designer")
         precondition(SocialProfile.resolve("https://instagram.com/designer/", platform: .x)?.platform == .instagram)
         precondition(SocialProfile.resolve("design tools", platform: .x) == nil)

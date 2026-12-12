@@ -150,7 +150,7 @@ struct ResearchDelivery: Decodable {
             item.indexedText = [indexed?.title, indexed?.excerpt, indexed?.summary, indexed?.community]
                 .compactMap { $0 }.joined(separator: " ")
             item.retrievedFromResearch = true
-            item.thumbnailURL = ResearchSource.publicURL(source?.media?.poster ?? (source?.media?.type == "image" ? source?.media?.url : nil))?.absoluteString
+            item.thumbnailURL = source?.media?.thumbnail?.absoluteString
             item.videoURL = source?.media?.type == "video" ? ResearchSource.publicURL(source?.media?.url)?.absoluteString : nil
             item.measuredViews = Self.nonnegative(source?.metrics?.views ?? source?.metrics?.plays)
             item.measuredLikes = Self.nonnegative(source?.metrics?.likes)

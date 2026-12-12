@@ -345,7 +345,7 @@ struct ProjectForm: View {
             nextButton(disabled: !ResearchKeywords.valid(keywords))
         } else if question == 4 {
             Text("Any competitors we should know?").font(.system(size: 16, weight: .semibold))
-            entry("Names or links, one per line", text: $competitors, multiline: true)
+            entry("Names or links, separated by commas or new lines", text: $competitors, multiline: true)
             nextButton(disabled: false, optional: true)
         } else {
             Text(name).font(.system(size: 17, weight: .semibold))
@@ -823,13 +823,18 @@ struct FollowingForm: View {
                 Button("Cancel") { dismiss() }.buttonStyle(AppButtonStyle()).keyboardShortcut(.cancelAction)
                 Spacer()
                 Button("Add source") {
-                    if store.addTarget(name: name, platform: platform, isAccount: isAccount) { dismiss() }
-                    else { error = "Check the source or choose one you haven’t already added." }
+                    do {
+                        try store.saveTarget(name: name, platform: platform, isAccount: isAccount)
+                        dismiss()
+                    } catch let issue {
+                        error = issue.localizedDescription
+                    }
                 }.buttonStyle(AppButtonStyle(primary: true))
                     .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
         }
         .onChange(of: isAccount) { _, account in if account && platform == .web { platform = .x } }
         .onChange(of: name) { _, _ in error = nil }
+        .onChange(of: platform) { _, _ in error = nil }
     }
 }
