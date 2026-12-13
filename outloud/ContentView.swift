@@ -74,9 +74,7 @@ struct ContentView: View {
 
     var body: some View {
         ZStack {
-            if store.preparingProjectID != nil {
-                ProjectPreparationView(store: store)
-            } else if store.showProjectForm {
+            if store.showProjectForm {
                 ProjectForm(store: store, expansion: projectExpansion, onClose: { store.showProjectForm = false })
             } else if store.area == .projects { ProjectWelcomeView(store: store, expansion: projectExpansion) }
             else { workspace }
@@ -98,13 +96,13 @@ struct ContentView: View {
                maxWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? .infinity,
                minHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? 0,
                maxHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? .infinity)
-        .background { if store.showProjectForm { Palette.background.ignoresSafeArea() } }
+        .background { if store.showProjectForm && store.preparingProjectID == nil { Palette.background.ignoresSafeArea() } }
         .modifier(WorkspaceWindowBackground(showingStarter: store.area == .projects && !store.showProjectForm))
         .foregroundStyle(Palette.text)
         .preferredColorScheme((store.area == .projects && !store.showProjectForm) || store.preparingProjectID != nil ? nil : .light)
         .background(WorkspaceWindowMode(choosing: store.area == .projects || store.showProjectForm || store.preparingProjectID != nil,
-                                        creating: store.showProjectForm, preparing: store.preparingProjectID != nil,
-                                        onClosePreparation: { store.closeProject() }))
+                                        creating: store.showProjectForm && store.preparingProjectID == nil,
+                                        preparing: store.preparingProjectID != nil))
         .focusedSceneValue(\.outloudHasProject, store.area != .projects && !store.showProjectForm && store.preparingProjectID == nil)
         .onChange(of: store.preparingProjectID) { previous, next in
             if previous != nil, next == nil, store.isHydrating { SetupFeedback.complete() }
@@ -368,6 +366,7 @@ struct WorkspaceSidebar: View {
     @Binding var collapsed: Bool
     @Binding var menuOpen: Bool
     @State private var moreOpen = false
+    private let rowSpacing: CGFloat = 4
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -387,7 +386,7 @@ struct WorkspaceSidebar: View {
                 .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 25)
 
             ScrollView(.vertical, showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: rowSpacing) {
                 sectionLabel("Workspace")
                 row("Home", symbol: "house", selected: store.area == .home && !store.showProjectBrief) {
                     store.showHome()
@@ -405,7 +404,7 @@ struct WorkspaceSidebar: View {
             }.padding(.horizontal, 12)
             }
             Spacer(minLength: 25)
-            VStack(spacing: 12) {
+            VStack(spacing: rowSpacing) {
                 Link(destination: SupportLinks.feedback) {
                     rowLabel("Give feedback", symbol: "bubble.left", selected: false)
                 }.buttonStyle(.plain).accessibilityLabel("Give feedback").help("Give feedback")

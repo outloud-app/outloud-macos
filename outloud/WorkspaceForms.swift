@@ -101,6 +101,14 @@ struct ProjectForm: View {
         SetupFeedback.selection()
     }
     var body: some View {
+        if existingProject == nil && store.preparingProjectID != nil {
+            ProjectPreparationView(store: store)
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
         VStack(spacing: 0) {
             Spacer(minLength: 52)
             VStack(spacing: 17) {

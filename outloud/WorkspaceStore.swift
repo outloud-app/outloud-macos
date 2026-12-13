@@ -39,7 +39,8 @@ final class WorkspaceStore {
     var researchCoverage: [UUID: ResearchWorkspaceReply.Results] = [:]
     var researchNeedsDetails: Set<UUID> = []
     private var researchGeneration = 0
-    var preparingProjectID: UUID?
+    private(set) var preparingProjectID: UUID?
+    private var selectionBeforePreparation: UUID?
     var preparationMilestones: [String: String] = [:]
     var isHydrating = false
     private var hydrationTask: Task<Void, Never>?
@@ -100,9 +101,19 @@ final class WorkspaceStore {
 
     @discardableResult
     func persist() -> Bool {
+        persist(includingPreparation: false)
+    }
+
+    private func persist(includingPreparation: Bool) -> Bool {
         guard let fileURL else { return persistenceError == nil }
-        let snapshot = WorkspaceSnapshot(projects: projects, selectedProjectID: selectedProjectID,
-                                         references: references, savedIDs: savedIDs, drafts: drafts, watchTargets: watchTargets)
+        let provisional = includingPreparation ? nil : preparingProjectID
+        let savedReferences = references.filter { $0.projectID != provisional }
+        let snapshot = WorkspaceSnapshot(projects: projects.filter { $0.id != provisional },
+                                         selectedProjectID: provisional != nil ? selectionBeforePreparation : selectedProjectID,
+                                         references: savedReferences,
+                                         savedIDs: provisional != nil ? savedIDs.intersection(savedReferences.map(\.id)) : savedIDs,
+                                         drafts: drafts.filter { $0.projectID != provisional },
+                                         watchTargets: watchTargets.filter { $0.projectID != provisional })
         do {
             try JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic)
             persistenceError = nil
@@ -175,6 +186,10 @@ final class WorkspaceStore {
     }
 
     func selectProject(_ id: UUID, settleWindow: Bool = false) {
+        selectProject(id, settleWindow: settleWindow, saveSelection: true)
+    }
+
+    private func selectProject(_ id: UUID, settleWindow: Bool = false, saveSelection: Bool) {
         discoverOpenedFromHome = false
         showSettings = false
         area = .home
@@ -193,6 +208,7 @@ final class WorkspaceStore {
             researchGeneration += 1
             researchingProjectID = nil
         }
+        guard saveSelection else { return }
         if settleWindow {
             Task { [weak self] in
                 while ProjectWindowMorph.isTransitioning && !Task.isCancelled {
@@ -212,11 +228,19 @@ final class WorkspaceStore {
     }
 
     func openPreparedProject() {
-        guard let id = preparingProjectID else { return }
+        guard let id = preparingProjectID, let index = projects.firstIndex(where: { $0.id == id }) else { return }
+        projects[index].initialResearchPending = false
+        guard persist(includingPreparation: true) else {
+            projects[index].initialResearchPending = true
+            researchErrors[id] = persistenceError ?? "The project couldn’t be saved."
+            return
+        }
         preparingProjectID = nil
+        selectionBeforePreparation = nil
+        showProjectForm = false
         isHydrating = true
         ProjectWindowMorph.prepareWorkspace()
-        selectProject(id)
+        selectProject(id, saveSelection: false)
         hydrationTask?.cancel()
         hydrationTask = Task {
             while ProjectWindowMorph.isTransitioning && !Task.isCancelled {
@@ -228,14 +252,6 @@ final class WorkspaceStore {
         }
     }
 
-    func skipPreparation() {
-        if let id = preparingProjectID, let index = projects.firstIndex(where: { $0.id == id }) {
-            projects[index].initialResearchPending = false
-            persist()
-        }
-        openPreparedProject()
-    }
-
     @discardableResult
     func deleteProject(_ id: UUID, confirmedName: String) -> Bool {
         guard let project = projects.first(where: { $0.id == id }), confirmedName == project.name else { return false }
@@ -244,6 +260,12 @@ final class WorkspaceStore {
             else { researchTask?.cancel(); researchGeneration += 1; researchingProjectID = nil }
             selectedProjectID = nil
         }
+        removeProjectRecords(id)
+        persist()
+        return true
+    }
+
+    private func removeProjectRecords(_ id: UUID) {
         let referenceIDs = Set(references.filter { $0.projectID == id }.map(\.id))
         projects.removeAll { $0.id == id }
         references.removeAll { $0.projectID == id }
@@ -253,8 +275,6 @@ final class WorkspaceStore {
         researchErrors[id] = nil
         researchCoverage[id] = nil
         researchNeedsDetails.remove(id)
-        persist()
-        return true
     }
 
     func editResearchKeywords() {
@@ -302,10 +322,13 @@ final class WorkspaceStore {
     }
 
     func closeProject() {
-        guard !ProjectWindowMorph.isTransitioning, area != .projects || showProjectForm || preparingProjectID != nil else { return }
+        guard !ProjectWindowMorph.isTransitioning, area != .projects || showProjectForm else { return }
+        if preparingProjectID != nil {
+            returnToProjectSetup()
+            return
+        }
         ProjectWindowMorph.prepareReturn()
         showProjectForm = false
-        preparingProjectID = nil
         hydrationTask?.cancel()
         isHydrating = false
         researchTask?.cancel()
@@ -317,6 +340,19 @@ final class WorkspaceStore {
         showProjectBrief = false
         showSettings = false
         area = .projects
+    }
+
+    func returnToProjectSetup() {
+        guard let id = preparingProjectID, !ProjectWindowMorph.isTransitioning else { return }
+        ProjectWindowMorph.prepareReturn()
+        researchTask?.cancel()
+        researchGeneration += 1
+        researchingProjectID = nil
+        removeProjectRecords(id)
+        selectedProjectID = selectionBeforePreparation
+        selectionBeforePreparation = nil
+        preparationMilestones = [:]
+        preparingProjectID = nil
     }
 
     var focusedConversationID: String?
@@ -372,7 +408,7 @@ final class WorkspaceStore {
 
     @discardableResult
     func addProject(name: String, description: String, audience: String, website: String, color: BrandColor, platform: String = "Mac", status: String = "unlaunched", keywords: [String] = [], competitors: [String] = [], iconURL: String? = nil, iconData: Data? = nil, prepareWorkspace: Bool = false) -> Bool {
-        guard !prepareWorkspace || preparingProjectID == nil else { return false }
+        guard preparingProjectID == nil else { return false }
         var project = Project(name: name.trimmingCharacters(in: .whitespacesAndNewlines), description: description,
                               audience: audience, website: website, brandColor: color)
         project.productPlatform = platform
@@ -386,19 +422,20 @@ final class WorkspaceStore {
         let previousSelection = selectedProjectID
         projects.append(project)
         selectedProjectID = project.id
-        guard persist() else {
-            projects.removeLast()
-            selectedProjectID = previousSelection
-            return false
-        }
-        page = .discover
         if prepareWorkspace {
+            selectionBeforePreparation = previousSelection
             preparingProjectID = project.id
             preparationMilestones = [:]
-            showProjectForm = false
+            showProjectForm = true
             ProjectWindowMorph.preparePreparation()
             refreshResearch(retry: false)
         } else {
+            guard persist() else {
+                projects.removeLast()
+                selectedProjectID = previousSelection
+                return false
+            }
+            page = .discover
             selectProject(project.id)
         }
         return true
@@ -443,7 +480,9 @@ final class WorkspaceStore {
                           let index = projects.firstIndex(where: { $0.id == projectID }) else { return }
                     projects[index].remoteResearchID = remoteID
                     projects[index].followedSourcesChanged = false
-                    guard persist() else { throw ResearchError.rejected(persistenceError ?? "The project couldn’t be saved.") }
+                    if preparingProjectID != projectID, !persist() {
+                        throw ResearchError.rejected(persistenceError ?? "The project couldn’t be saved.")
+                    }
                 }
                 let choice = UserDefaults.standard.string(forKey: "researchModel")
                 let final = try await client.load(remoteID, deadline: deadline, model: choice, retry: retry) { [weak self] state in
@@ -463,8 +502,10 @@ final class WorkspaceStore {
                 let state = projects[index].researchState
                 projects[index].researchState = ResearchProjectState(sections: state?.sections ?? [:],
                     competitors: state?.competitors ?? [:], targets: state?.targets ?? [], notice: final.error, status: final.status)
-                projects[index].initialResearchPending = false
-                guard persist() else { throw ResearchError.rejected(persistenceError ?? "The project couldn’t be saved.") }
+                if preparingProjectID != projectID {
+                    projects[index].initialResearchPending = false
+                    guard persist() else { throw ResearchError.rejected(persistenceError ?? "The project couldn’t be saved.") }
+                }
                 if final.status == "failed" {
                     researchErrors[projectID] = final.error ?? ResearchError.response.localizedDescription
                 } else if preparingProjectID == projectID {
@@ -497,7 +538,7 @@ final class WorkspaceStore {
         }
         let matched = workspace.references(projectID: projectID)
         if matched.isEmpty {
-            if projects[index].researchState != previous { persist() }
+            if preparingProjectID != projectID, projects[index].researchState != previous { persist() }
             return
         }
         let projectItems = references.filter { $0.projectID == projectID && $0.retrievedFromResearch == true }
@@ -554,7 +595,7 @@ final class WorkspaceStore {
         }
         let changed = updated != references || projects[index].researchState != previous || !aliases.isEmpty
         references = updated
-        if changed { persist() }
+        if changed, preparingProjectID != projectID { persist() }
     }
 
     func searchReferences(_ query: String) -> [ReferenceItem] {

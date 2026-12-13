@@ -318,6 +318,19 @@ struct GlobalSearchView: View {
     }
 }
 
+struct LauncherCloseButton: View {
+    let label: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.secondary).frame(width: 30, height: 30)
+                .background(.white.opacity(0.08), in: Circle())
+        }.buttonStyle(.plain).help(label).accessibilityLabel(label).padding(16)
+    }
+}
+
 /// A compact native welcome window; project content stays in the full black workspace.
 struct ProjectWelcomeView: View {
     @Bindable var store: WorkspaceStore
@@ -380,11 +393,7 @@ struct ProjectWelcomeView: View {
             else { WelcomeWindowSurface().ignoresSafeArea() }
         }
         .overlay(alignment: .topLeading) {
-            Button { dismissWindow(id: "workspace") } label: {
-                Image(systemName: "xmark").font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary).frame(width: 30, height: 30)
-                    .background(.white.opacity(0.08), in: Circle())
-            }.buttonStyle(.plain).help("Close Window").accessibilityLabel("Close Window").padding(16)
+            LauncherCloseButton(label: "Close Window") { dismissWindow(id: "workspace") }
         }
         .ignoresSafeArea(.container, edges: .top)
         .overlay {
@@ -461,44 +470,20 @@ struct WelcomeWindowSurface: NSViewRepresentable {
 
 /// Resize only when entering/leaving the chooser, preserving user resizing within either view.
 struct WorkspaceWindowMode: NSViewRepresentable {
+    static let panelCornerRadius: CGFloat = 16
     var choosing: Bool
     var creating = false
     var preparing = false
-    var onClosePreparation: () -> Void = {}
 
     final class Coordinator: NSObject {
         var intendedMode: Int?
-        var onClosePreparation: () -> Void = {}
-        private weak var closeButton: NSButton?
-        private weak var originalTarget: AnyObject?
-        private var originalAction: Selector?
-
-        func usePreparationClose(_ button: NSButton?) {
-            guard let button, closeButton !== button else { return }
-            restoreClose()
-            closeButton = button
-            originalTarget = button.target
-            originalAction = button.action
-            button.target = self
-            button.action = #selector(closePreparation)
-        }
-
-        func restoreClose() {
-            closeButton?.target = originalTarget
-            closeButton?.action = originalAction
-            closeButton = nil
-        }
-
-        @objc private func closePreparation() { onClosePreparation() }
     }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
-    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.restoreClose() }
     func updateNSView(_ view: NSView, context: Context) {
         let mode = preparing ? 3 : creating ? 2 : choosing ? 1 : 0
         let coordinator = context.coordinator
         coordinator.intendedMode = mode
-        coordinator.onClosePreparation = onClosePreparation
         DispatchQueue.main.async {
             guard coordinator.intendedMode == mode, let window = view.window else { return }
             guard ProjectWindowMorph.enter(mode: mode, window: window) else { return }
@@ -511,14 +496,12 @@ struct WorkspaceWindowMode: NSViewRepresentable {
             // Transparent chooser windows otherwise retain square bottom corners.
             if let frameView = window.contentView?.superview {
                 frameView.wantsLayer = true
-                frameView.layer?.cornerRadius = preparing ? 26 : choosing ? 16 : 0
+                frameView.layer?.cornerRadius = choosing ? Self.panelCornerRadius : 0
                 frameView.layer?.masksToBounds = choosing
             }
-            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                if choosing { window.standardWindowButton(button)?.isHidden = !preparing || button != .closeButton }
+            for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] where choosing {
+                window.standardWindowButton(button)?.isHidden = true
             }
-            if preparing { coordinator.usePreparationClose(window.standardWindowButton(.closeButton)) }
-            else { coordinator.restoreClose() }
             if choosing {
                 window.styleMask.remove(.resizable)
                 window.collectionBehavior.remove(.fullScreenPrimary)
@@ -557,7 +540,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
                 // SwiftUI updates scene resizability while mounting the new host.
                 // Apply the final native policy after that layout has settled.
                 for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                    window.standardWindowButton(button)?.isHidden = choosing && (!preparing || button != .closeButton)
+                    window.standardWindowButton(button)?.isHidden = choosing
                 }
                 window.isOpaque = !choosing
                 window.backgroundColor = choosing ? .clear : workspaceSurface
@@ -686,7 +669,6 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     static func preparePreparation() {
         sourceWindow = mainWindow()
         transitionOrigin = sourceWindow?.frame
-        setupReturnFrame = nil
         returnFrame = nil
         capture()
     }

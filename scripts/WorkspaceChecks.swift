@@ -280,6 +280,32 @@ struct WorkspaceChecks {
         closeRoutes.beginProjectCreation()
         precondition(!closeRoutes.showProjectForm, "Repeated menu commands must not restart an in-flight window transition")
         ProjectWindowMorph.isTransitioning = false
+
+        let preparationFile = directory.appendingPathComponent("project-preparation.json")
+        let preparation = WorkspaceStore(storageURL: preparationFile)
+        preparation.addProject(name: "Existing project", description: "", audience: "", website: "", color: .mint)
+        let originalSelection = preparation.selectedProjectID
+        preparation.beginProjectCreation()
+        precondition(preparation.addProject(name: "Draft project", description: "A draft that is still being prepared.",
+                                            audience: "Writers", website: "", color: .mint, prepareWorkspace: true))
+        let cancelledID = preparation.preparingProjectID!
+        preparation.importReference(title: "Staged research", url: "https://example.com/post", note: "", platform: .web)
+        preparation.toggleSaved(preparation.projectReferences[0])
+        let whilePreparing = WorkspaceStore(storageURL: preparationFile)
+        precondition(whilePreparing.projects.map(\.id) == originalSelection.map { [$0] } ?? [])
+        precondition(whilePreparing.selectedProjectID == originalSelection && whilePreparing.references.isEmpty && whilePreparing.savedIDs.isEmpty)
+        preparation.returnToProjectSetup()
+        precondition(preparation.showProjectForm && preparation.preparingProjectID == nil && preparation.selectedProjectID == originalSelection)
+        precondition(!preparation.projects.contains { $0.id == cancelledID } && preparation.references.isEmpty && preparation.savedIDs.isEmpty)
+        precondition(preparation.addProject(name: "Finished project", description: "A workspace ready to save and open.",
+                                            audience: "Writers", website: "", color: .mint, prepareWorkspace: true))
+        let committedID = preparation.preparingProjectID!
+        preparation.importReference(title: "Completed research", url: "https://example.com/post", note: "", platform: .web)
+        preparation.openPreparedProject()
+        let afterPreparation = WorkspaceStore(storageURL: preparationFile)
+        precondition(!preparation.showProjectForm && preparation.area == .home && preparation.preparingProjectID == nil)
+        precondition(afterPreparation.selectedProjectID == committedID && afterPreparation.project?.initialResearchPending == false)
+        precondition(afterPreparation.projects.count == 2 && afterPreparation.projectReferences.count == 1)
         print("Close-route checks passed: repeated launcher close is a no-op; Close Project dismisses setup.")
         print("Project deletion checks passed: exact name required, related records removed, other project preserved after restart. Home is the default on create/open.")
         var legacyProfile = Project(name: String(repeating: "Spotify", count: 12), description: "Legacy brief", audience: "", website: "", brandColor: .mint)
