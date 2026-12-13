@@ -103,7 +103,8 @@ struct ContentView: View {
         .foregroundStyle(Palette.text)
         .preferredColorScheme((store.area == .projects && !store.showProjectForm) || store.preparingProjectID != nil ? nil : .light)
         .background(WorkspaceWindowMode(choosing: store.area == .projects || store.showProjectForm || store.preparingProjectID != nil,
-                                        creating: store.showProjectForm, preparing: store.preparingProjectID != nil))
+                                        creating: store.showProjectForm, preparing: store.preparingProjectID != nil,
+                                        onClosePreparation: { store.closeProject() }))
         .focusedSceneValue(\.outloudHasProject, store.area != .projects && !store.showProjectForm && store.preparingProjectID == nil)
         .onChange(of: store.preparingProjectID) { previous, next in
             if previous != nil, next == nil, store.isHydrating { SetupFeedback.complete() }
@@ -224,7 +225,7 @@ struct ContentView: View {
         .onExitCommand {
             if projectMenuOpen { closeProjectMenu() }
             else if store.showGlobalSearch { store.showGlobalSearch = false }
-            else if store.showSettings { withAnimation(.easeInOut(duration: 0.2)) { store.showSettings = false } }
+            else if store.canGoBack { store.goBack() }
             else if workspaceFullScreen { NotificationCenter.default.post(name: .outloudExitFullScreen, object: nil) }
         }
         .background(WorkspaceBackGesture(
@@ -366,6 +367,7 @@ struct WorkspaceSidebar: View {
     @Bindable var store: WorkspaceStore
     @Binding var collapsed: Bool
     @Binding var menuOpen: Bool
+    @State private var moreOpen = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -403,26 +405,37 @@ struct WorkspaceSidebar: View {
             }.padding(.horizontal, 12)
             }
             Spacer(minLength: 25)
-            VStack(spacing: 4) {
+            VStack(spacing: 12) {
                 Link(destination: SupportLinks.feedback) {
                     rowLabel("Give feedback", symbol: "bubble.left", selected: false)
-                }.buttonStyle(.plain).help("Give feedback")
-                Menu {
-                    Button { store.openSettings() } label: { Label("Settings", systemImage: "gearshape") }
-                    Button { store.openSettings(.usage) } label: { Label("Usage & billing", systemImage: WorkspaceSettingsSection.usage.symbol) }
-                    Button { store.openSettings(.research) } label: { Label("Research model", systemImage: WorkspaceSettingsSection.research.symbol) }
-                    Divider()
-                    Link(destination: SupportLinks.help) { Label("Help", systemImage: "questionmark.circle") }
-                    Button { store.openSettings(.help) } label: { Label("About Outloud", systemImage: "info.circle") }
-                } label: {
-                    rowLabel("Outloud menu", symbol: "ellipsis.circle", selected: false)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).help("Outloud menu")
-                    .tint(Palette.secondary).frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityLabel("Outloud menu")
-
-
+                }.buttonStyle(.plain).accessibilityLabel("Give feedback").help("Give feedback")
+                Button { moreOpen.toggle() } label: {
+                    rowLabel("More", symbol: "ellipsis.circle", selected: moreOpen)
+                }.buttonStyle(.plain).accessibilityLabel("More").help("More")
+                    .popover(isPresented: $moreOpen, arrowEdge: .bottom) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            moreRow("Settings", symbol: "gearshape") { store.openSettings() }
+                            moreRow("Usage & billing", symbol: WorkspaceSettingsSection.usage.symbol) { store.openSettings(.usage) }
+                            moreRow("Research model", symbol: WorkspaceSettingsSection.research.symbol) { store.openSettings(.research) }
+                            Divider().padding(.vertical, 4)
+                            moreRow("Help", symbol: "questionmark.circle") { NSWorkspace.shared.open(SupportLinks.help) }
+                            moreRow("About Outloud", symbol: "info.circle") { store.openSettings(.help) }
+                        }.padding(8).frame(width: 205)
+                            .background(Palette.elevated)
+                    }
             }.padding(.horizontal, 12).padding(.bottom, 19)
         }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private func moreRow(_ name: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button {
+            moreOpen = false
+            action()
+        } label: {
+            Label(name, systemImage: symbol).font(AppFont.ui(13, weight: .medium))
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 7)
+                .contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 
     @ViewBuilder private func sectionLabel(_ text: String) -> some View {
@@ -681,7 +694,7 @@ private struct WorkspaceBackGesture: NSViewRepresentable {
         let view = NSView()
         let coordinator = context.coordinator
         coordinator.view = view
-        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak coordinator] event in
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: [.scrollWheel, .leftMouseDown, .rightMouseDown, .keyDown]) { [weak coordinator] event in
             guard let coordinator else { return event }
             return coordinator.handle(event)
         }
@@ -689,9 +702,12 @@ private struct WorkspaceBackGesture: NSViewRepresentable {
     }
     func updateNSView(_ view: NSView, context: Context) {
         context.coordinator.configuration = self
+        if !enabled { context.coordinator.reset() }
     }
+
     static func dismantleNSView(_ view: NSView, coordinator: Coordinator) {
         if let monitor = coordinator.monitor { NSEvent.removeMonitor(monitor) }
+        coordinator.reset()
     }
 
     final class Coordinator {
@@ -701,30 +717,57 @@ private struct WorkspaceBackGesture: NSViewRepresentable {
         private var tracking = false
         private var vertical = false
         private var travel: CGFloat = 0
+        private var lastEvent: TimeInterval?
+        private var timeout: DispatchWorkItem?
+
+        func reset() {
+            timeout?.cancel()
+            timeout = nil
+            let wasTracking = tracking
+            tracking = false
+            vertical = false
+            travel = 0
+            lastEvent = nil
+            if wasTracking, let onUpdate = configuration?.onUpdate {
+                DispatchQueue.main.async { [weak self] in
+                    if self?.tracking != true { onUpdate(0) }
+                }
+            }
+        }
 
         func handle(_ event: NSEvent) -> NSEvent? {
-            guard let configuration, configuration.enabled,
-                  let window = view?.window, window === event.window, window.attachedSheet == nil,
-                  event.hasPreciseScrollingDeltas, event.momentumPhase.isEmpty, !event.phase.isEmpty else { return event }
-            if event.phase.contains(.began) {
-                tracking = false
-                vertical = false
-                travel = 0
+            guard event.type == .scrollWheel, let configuration, configuration.enabled,
+                  let window = view?.window, window.isKeyWindow, window.attachedSheet == nil,
+                  event.window == nil || window === event.window else {
+                reset()
+                return event
             }
-            if event.phase.contains(.ended) || event.phase.contains(.cancelled) {
+            guard event.hasPreciseScrollingDeltas else { return event }
+            let phase = event.phase
+            guard !phase.isEmpty else { return event }
+            if phase.contains(.ended) || phase.contains(.cancelled) {
                 let handled = tracking
-                let goBack = tracking && travel >= 80 && event.phase.contains(.ended)
-                tracking = false
-                configuration.onUpdate(0)
-                if goBack { configuration.onBack() }
+                let goBack = handled && travel >= 80 && phase.contains(.ended)
+                reset()
+                if goBack { DispatchQueue.main.async { configuration.onBack() } }
                 return handled ? nil : event
             }
+            guard event.momentumPhase.isEmpty else { return event }
+            if phase.contains(.began) || phase.contains(.mayBegin) ||
+                lastEvent.map({ event.timestamp - $0 > 0.5 }) == true {
+                reset()
+            }
+            lastEvent = event.timestamp
             let x = event.scrollingDeltaX, y = event.scrollingDeltaY
             if !tracking && abs(y) > max(2, abs(x)) { vertical = true }
             if !tracking && !vertical && x > 1.5 && x > abs(y) * 1.5 { tracking = true }
             guard tracking else { return event }
             travel = min(140, max(0, travel + x))
             configuration.onUpdate(min(1, travel / 80))
+            timeout?.cancel()
+            let work = DispatchWorkItem { [weak self] in self?.reset() }
+            timeout = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7, execute: work)
             return nil
         }
     }

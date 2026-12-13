@@ -138,8 +138,7 @@ struct NativeReferenceMedia: View {
     @State private var player: AVPlayer?
     @State private var webURL: URL?
     @State private var webReady = false
-    @State private var showsPublicPost = false
-    @State private var didRequestPlay = false
+    @State private var playbackAttempt = 0
     @State private var unavailable = false
 
     var body: some View {
@@ -147,25 +146,29 @@ struct NativeReferenceMedia: View {
             if let player {
                 ReferencePlayerView(player: player)
             } else if let webURL {
-                PlatformMediaEmbed(url: webURL, publicPost: showsPublicPost) { webReady = true } onFailure: { recoverPlayback() }
-                    .id(webURL)
-                    .frame(maxWidth: reference.platform == .x && !showsPublicPost ? 560 : .infinity)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .opacity(webReady ? 1 : 0.01)
-                    .task(id: webURL) {
-                        try? await Task.sleep(for: .seconds(reference.platform == .tiktok && !showsPublicPost ? 5 : 12))
-                        if !Task.isCancelled && !webReady { recoverPlayback() }
-                    }
-                if !webReady {
-                    poster.allowsHitTesting(false)
+                PlatformMediaEmbed(url: webURL, platform: reference.platform,
+                                   publicationID: mediaID(webURL)) { ratio in
+                    webReady = true
+                    onAspectRatioChange?(ratio)
+                } onFailure: {
+                    failPlayback()
                 }
+                .id(webURL)
+                .opacity(webReady ? 1 : 0.01)
+                .allowsHitTesting(webReady)
+                .task(id: webURL) {
+                    try? await Task.sleep(for: .seconds(16))
+                    if !Task.isCancelled && !webReady { failPlayback() }
+                }
+                if !webReady { poster.allowsHitTesting(false) }
             } else {
                 poster
             }
         }
         .background(Palette.elevated)
-        .task(id: didRequestPlay) {
-            if didRequestPlay { await startPlayback() }
+        .clipped()
+        .task(id: playbackAttempt) {
+            if playbackAttempt > 0 { await startPlayback() }
         }
         .onDisappear { player?.pause() }
     }
@@ -179,15 +182,15 @@ struct NativeReferenceMedia: View {
                             Text("Video unavailable").font(AppFont.ui(13, weight: .semibold))
                             Button("Retry playback") {
                                 unavailable = false
-                                loadOfficialPlayer()
+                                playbackAttempt += 1
                             }.buttonStyle(AppButtonStyle())
                         }.padding(12).background(Palette.elevated, in: RoundedRectangle(cornerRadius: 13))
-                    } else if didRequestPlay {
+                    } else if playbackAttempt > 0 {
                         ProgressView().controlSize(.regular).tint(.white)
                             .frame(width: 58, height: 58).background(.black.opacity(0.65), in: Circle())
                             .accessibilityLabel("Loading video")
                     } else {
-                        Button { didRequestPlay = true } label: {
+                        Button { playbackAttempt += 1 } label: {
                             Image(systemName: "play.fill").font(.system(size: 21, weight: .semibold))
                                 .offset(x: 1).foregroundStyle(.white).frame(width: 62, height: 62)
                                 .background(.black.opacity(0.66), in: Circle())
@@ -231,27 +234,27 @@ struct NativeReferenceMedia: View {
 
     private func loadOfficialPlayer() {
         webReady = false
-        showsPublicPost = false
         switch reference.platform {
         case .tiktok:
-            webURL = PlatformMediaEmbed.tiktokURL(reference.sourceURL, controls: true, autoplay: true)
+            webURL = PlatformMediaEmbed.publicPostURL(reference.sourceURL, platform: .tiktok)
         case .instagram:
             webURL = PlatformMediaEmbed.instagramURL(reference.sourceURL)
         case .x:
             webURL = PlatformMediaEmbed.xURL(reference.sourceURL)
         default: break
         }
-        if webURL == nil { recoverPlayback() }
+        if webURL == nil { failPlayback() }
     }
 
-    private func recoverPlayback() {
-        if !showsPublicPost, let original = PlatformMediaEmbed.publicPostURL(reference.sourceURL, platform: reference.platform) {
-            webReady = false
-            showsPublicPost = true
-            webURL = original
-            return
-        }
+    private func mediaID(_ url: URL) -> String {
+        guard reference.platform == .tiktok, let id = url.path.split(separator: "/").last,
+              id.allSatisfy({ $0.isASCII && $0.isNumber }) else { return "" }
+        return String(id)
+    }
+
+    private func failPlayback() {
         unavailable = true
+        webReady = false
         webURL = nil
     }
 

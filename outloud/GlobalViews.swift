@@ -464,13 +464,41 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     var choosing: Bool
     var creating = false
     var preparing = false
-    final class Coordinator { var intendedMode: Int? }
+    var onClosePreparation: () -> Void = {}
+
+    final class Coordinator: NSObject {
+        var intendedMode: Int?
+        var onClosePreparation: () -> Void = {}
+        private weak var closeButton: NSButton?
+        private weak var originalTarget: AnyObject?
+        private var originalAction: Selector?
+
+        func usePreparationClose(_ button: NSButton?) {
+            guard let button, closeButton !== button else { return }
+            restoreClose()
+            closeButton = button
+            originalTarget = button.target
+            originalAction = button.action
+            button.target = self
+            button.action = #selector(closePreparation)
+        }
+
+        func restoreClose() {
+            closeButton?.target = originalTarget
+            closeButton?.action = originalAction
+            closeButton = nil
+        }
+
+        @objc private func closePreparation() { onClosePreparation() }
+    }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
+    static func dismantleNSView(_ view: NSView, coordinator: Coordinator) { coordinator.restoreClose() }
     func updateNSView(_ view: NSView, context: Context) {
         let mode = preparing ? 3 : creating ? 2 : choosing ? 1 : 0
         let coordinator = context.coordinator
         coordinator.intendedMode = mode
+        coordinator.onClosePreparation = onClosePreparation
         DispatchQueue.main.async {
             guard coordinator.intendedMode == mode, let window = view.window else { return }
             guard ProjectWindowMorph.enter(mode: mode, window: window) else { return }
@@ -483,12 +511,14 @@ struct WorkspaceWindowMode: NSViewRepresentable {
             // Transparent chooser windows otherwise retain square bottom corners.
             if let frameView = window.contentView?.superview {
                 frameView.wantsLayer = true
-                frameView.layer?.cornerRadius = choosing ? 16 : 0
+                frameView.layer?.cornerRadius = preparing ? 26 : choosing ? 16 : 0
                 frameView.layer?.masksToBounds = choosing
             }
             for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                if choosing { window.standardWindowButton(button)?.isHidden = true }
+                if choosing { window.standardWindowButton(button)?.isHidden = !preparing || button != .closeButton }
             }
+            if preparing { coordinator.usePreparationClose(window.standardWindowButton(.closeButton)) }
+            else { coordinator.restoreClose() }
             if choosing {
                 window.styleMask.remove(.resizable)
                 window.collectionBehavior.remove(.fullScreenPrimary)
@@ -501,12 +531,13 @@ struct WorkspaceWindowMode: NSViewRepresentable {
             let old = ProjectWindowMorph.transitionOrigin ?? window.frame
             window.contentMinSize = .zero
             window.contentMaxSize = NSSize(width: 10000, height: 10000)
-            let size = preparing ? NSSize(width: 422, height: 443) : creating ? NSSize(width: 850, height: 720)
+            let size = creating ? NSSize(width: 850, height: 720)
                 : choosing ? NSSize(width: 520, height: 650) : NSSize(width: 1280, height: 820)
             var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
             // SwiftUI reserves the hidden title-bar safe area around fixed content.
             // Include it in the animated destination, not in a second resize at rest.
             if choosing { frame.size.height += max(0, window.frame.height - window.contentLayoutRect.height) }
+            if preparing, let launcher = ProjectWindowMorph.launcherFrame { frame.size = launcher.size }
             let visible = (window.screen ?? NSScreen.main)?.visibleFrame ?? old
             let center = initial ? NSPoint(x: visible.midX, y: visible.midY) : NSPoint(x: old.midX, y: old.midY)
             let target = NSRect(x: center.x - frame.width / 2, y: center.y - frame.height / 2, width: frame.width, height: frame.height)
@@ -526,7 +557,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
                 // SwiftUI updates scene resizability while mounting the new host.
                 // Apply the final native policy after that layout has settled.
                 for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-                    window.standardWindowButton(button)?.isHidden = choosing
+                    window.standardWindowButton(button)?.isHidden = choosing && (!preparing || button != .closeButton)
                 }
                 window.isOpaque = !choosing
                 window.backgroundColor = choosing ? .clear : workspaceSurface

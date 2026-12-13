@@ -117,18 +117,21 @@ struct FollowingView: View {
                 ? geometry.size.width - railWidth - railInset - columnGap
                 : geometry.size.width
             HStack(alignment: .top, spacing: 0) {
-                ZStack(alignment: .topLeading) {
-                    timeline(wide: wide, wideMedia: timelineWidth >= 740)
-                        .opacity(store.selectedReference == nil ? 1 : 0)
-                        .allowsHitTesting(store.selectedReference == nil)
-                        .accessibilityHidden(store.selectedReference != nil)
-                    if let reference = store.selectedReference {
-                        FollowingPostDetail(store: store, item: reference, officialURL: officialURL(for: reference),
-                                            wideMedia: timelineWidth >= 740, showsSources: !wide,
-                                            openSources: { showSources = true })
-                            .id(reference.id)
-                            .transition(.opacity)
+                VStack(spacing: 0) {
+                    if store.selectedReference != nil { detailToolbar(wide: wide).zIndex(1) }
+                    ZStack(alignment: .topLeading) {
+                        timeline(wide: wide, wideMedia: timelineWidth >= 740)
+                            .opacity(store.selectedReference == nil ? 1 : 0)
+                            .allowsHitTesting(store.selectedReference == nil)
+                            .accessibilityHidden(store.selectedReference != nil)
+                        if let reference = store.selectedReference {
+                            FollowingPostDetail(store: store, item: reference, officialURL: officialURL(for: reference),
+                                                wideMedia: timelineWidth >= 740)
+                                .id(reference.id)
+                                .transition(.opacity)
+                        }
                     }
+                    .clipped()
                 }.animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: store.selectedReference?.id)
                     .frame(width: max(1, timelineWidth), alignment: .topLeading)
                     .frame(maxHeight: .infinity)
@@ -169,6 +172,21 @@ struct FollowingView: View {
             store.focusedCompetitorID = nil
             query = ""
         }
+    }
+
+    private func detailToolbar(wide: Bool) -> some View {
+        HStack {
+            Button { store.goBack() } label: {
+                Label("Back to Following", systemImage: "arrow.left")
+            }.buttonStyle(AppButtonStyle())
+            Spacer(minLength: 0)
+            if !wide {
+                Button { showSources = true } label: {
+                    Label("Sources", systemImage: "line.3.horizontal.decrease")
+                }.buttonStyle(AppButtonStyle())
+            }
+        }.padding(.horizontal, 22).padding(.top, 15).padding(.bottom, 14)
+            .background(Palette.background)
     }
 
     private func timeline(wide: Bool, wideMedia: Bool) -> some View {
@@ -638,43 +656,29 @@ private struct FollowingPostDetail: View {
     let item: ReferenceItem
     let officialURL: URL?
     let wideMedia: Bool
-    let showsSources: Bool
-    let openSources: () -> Void
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack {
-                Button { store.goBack() } label: {
-                    Label("Back to Following", systemImage: "arrow.left")
-                }.buttonStyle(AppButtonStyle())
-                Spacer(minLength: 0)
-                if showsSources {
-                    Button(action: openSources) { Label("Sources", systemImage: "line.3.horizontal.decrease") }
-                        .buttonStyle(AppButtonStyle())
-                }
-            }.padding(.horizontal, 22).padding(.top, 15).zIndex(1)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 15) {
-                    ViewThatFits(in: .horizontal) {
-                        HStack {
-                            identity
-                            Spacer(minLength: 20)
-                            FollowingPostActions(store: store, item: item, detail: true)
-                        }
-                        VStack(alignment: .leading, spacing: 12) {
-                            identity
-                            FollowingPostActions(store: store, item: item, detail: true)
-                        }
+        ScrollView {
+            VStack(alignment: .leading, spacing: 15) {
+                ViewThatFits(in: .horizontal) {
+                    HStack {
+                        identity
+                        Spacer(minLength: 20)
+                        FollowingPostActions(store: store, item: item, detail: true)
                     }
-                    FollowingPostContent(item: item, detail: true, wideMedia: wideMedia)
-                    Divider()
-                    FollowingPostMetrics(item: item)
-                }.padding(19).frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Palette.conversationPaper.opacity(0.75), in: RoundedRectangle(cornerRadius: 17))
-                    .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(Palette.border.opacity(0.9)).allowsHitTesting(false))
-                    .padding(.horizontal, 22).padding(.bottom, 22)
-            }.accessibilityIdentifier("following-post-detail")
-        }
+                    VStack(alignment: .leading, spacing: 12) {
+                        identity
+                        FollowingPostActions(store: store, item: item, detail: true)
+                    }
+                }
+                FollowingPostContent(item: item, detail: true, wideMedia: wideMedia)
+                Divider()
+                FollowingPostMetrics(item: item)
+            }.padding(19).frame(maxWidth: .infinity, alignment: .leading)
+                .background(Palette.conversationPaper.opacity(0.75), in: RoundedRectangle(cornerRadius: 17))
+                .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(Palette.border.opacity(0.9)).allowsHitTesting(false))
+                .padding(.horizontal, 22).padding(.bottom, 22)
+        }.accessibilityIdentifier("following-post-detail")
     }
 
     private var identity: some View {

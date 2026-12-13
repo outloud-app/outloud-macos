@@ -18,100 +18,160 @@ struct ProjectPreparationView: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorScheme) private var scheme
+
+    private let accent = Color(hex: 0x7BDFC4)
+    private let graphite = Color(hex: 0x252528)
 
     private var error: String? {
         store.preparingProjectID.flatMap { store.researchErrors[$0] }
     }
 
-    private var projectName: String {
-        guard let name = store.project?.name else { return "Your project" }
-        let short = name.components(separatedBy: " – ").first ?? name
-        return short.hasSuffix(" app") ? String(short.dropLast(4)) : short
-    }
-
-    private var stage: Int {
+    private var stage: Stage {
         let states = store.preparationMilestones
-        if let organization = states["organization"], ["active", "complete"].contains(organization) { return 2 }
-        return states["product"] == "complete" && states["audience"] == "complete" ? 1 : 0
+        if states["organization"] == "active" || states["organization"] == "complete" { return .opening }
+        if states["product"] == "complete" && states["audience"] == "complete" { return .preparing }
+        return .reading
     }
 
-    private var status: String {
-        if error != nil { return "Setup paused" }
-        return ["Setting things up", "Getting everything ready", "Opening your workspace"][stage]
-    }
+    private enum Stage: Equatable {
+        case reading, preparing, opening
 
-    private var accent: Color { scheme == .dark ? Color(hex: 0xCDB9FF) : Color(hex: 0x7254AC) }
+        var title: String {
+            switch self {
+            case .reading: "Reading your project"
+            case .preparing: "Preparing your workspace"
+            case .opening: "Opening your workspace"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .reading: "Using the details you entered"
+            case .preparing: "Getting the first results ready"
+            case .opening: "Finishing the setup"
+            }
+        }
+
+        var completedParticles: Int {
+            switch self {
+            case .reading: 4
+            case .preparing: 19
+            case .opening: 39
+            }
+        }
+    }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 26)
-            centerpiece.padding(.bottom, 21)
-            Text(projectName).font(AppFont.ui(13, weight: .semibold)).foregroundStyle(accent)
-                .lineLimit(1).padding(.bottom, 9)
-            Text(error == nil ? "Making room for what’s next" : "Your project is saved")
-                .font(AppFont.ui(25, weight: .semibold)).tracking(-0.85)
-                .multilineTextAlignment(.center).accessibilityAddTraits(.isHeader)
-                .fixedSize(horizontal: false, vertical: true)
-            Text(error ?? "Your workspace will open as soon as it’s ready.")
-                .font(AppFont.ui(14)).foregroundStyle(.secondary)
-                .multilineTextAlignment(.center).lineSpacing(3)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 10)
-            Spacer(minLength: 26)
-            HStack(spacing: 8) {
-                Image(systemName: error == nil ? "circle.fill" : "exclamationmark.circle")
-                    .font(.system(size: error == nil ? 6 : 13, weight: .medium))
-                    .foregroundStyle(error == nil ? accent : .orange)
-                    .accessibilityHidden(true)
-                Text(status).font(AppFont.ui(13, weight: .medium)).foregroundStyle(.primary)
-            }.padding(.horizontal, 14).padding(.vertical, 8)
-                .background(.primary.opacity(0.055), in: Capsule())
-                .overlay(Capsule().strokeBorder(.primary.opacity(0.075)))
-                .accessibilityAddTraits(.updatesFrequently)
-            if error != nil {
-                HStack(spacing: 14) {
-                    Button("Open project") { store.skipPreparation() }.buttonStyle(.bordered)
-                    Button("Try again") { store.refreshResearch() }.buttonStyle(.borderedProminent)
-                }.controlSize(.regular).padding(.top, 14)
-            }
-            Spacer(minLength: 23)
+        TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion || error != nil)) { tick in
+            let time = reduceMotion || error != nil ? 0 : tick.date.timeIntervalSinceReferenceDate
+            VStack(spacing: 0) {
+                centerpiece(at: time).scaleEffect(1.15).frame(height: 117).padding(.bottom, 24)
+                VStack(spacing: 3) {
+                    Text(error == nil ? stage.title : "Your project is saved")
+                        .font(AppFont.ui(24, weight: .semibold)).tracking(-0.3)
+                        .foregroundStyle(Color(hex: 0xF5F5F7)).accessibilityAddTraits(.isHeader)
+                    Text(error ?? stage.subtitle)
+                        .font(AppFont.ui(15)).foregroundStyle(Color(hex: 0xB2B2BA)).lineLimit(4)
+                }.multilineTextAlignment(.center)
+                    .contentTransition(.opacity)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.updatesFrequently)
+                if error == nil {
+                    skeleton(at: time).frame(maxWidth: 350).padding(.top, 24)
+                } else {
+                    HStack(spacing: 10) {
+                        Button("Open project") { store.skipPreparation() }.buttonStyle(.bordered)
+                        Button("Try again") { store.refreshResearch() }.buttonStyle(.borderedProminent)
+                    }.padding(.top, 16)
+                }
+            }.padding(.horizontal, 28)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(.horizontal, 32)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .foregroundStyle(.primary)
         .background {
             ZStack {
-                NativePanelSurface(blending: .behindWindow)
-                if !reduceTransparency {
-                    (scheme == .dark ? Color(hex: 0x201B2A).opacity(0.64) : Color(hex: 0xF7F1FD).opacity(0.5))
-                }
+                if !reduceTransparency { NativePanelSurface(blending: .behindWindow) }
+                graphite.opacity(reduceTransparency ? 1 : 0.95)
+                RadialGradient(colors: [.white.opacity(0.085), .clear], center: .top,
+                               startRadius: 5, endRadius: 170)
+                RoundedRectangle(cornerRadius: 26, style: .continuous).strokeBorder(.white.opacity(0.11))
             }.ignoresSafeArea()
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.3), value: stage)
+        .environment(\.colorScheme, .dark)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: stage)
     }
 
-    private var centerpiece: some View {
+    private func centerpiece(at time: TimeInterval) -> some View {
         ZStack {
-            Circle().fill(RadialGradient(colors: [accent.opacity(0.29), accent.opacity(0.085), .clear],
-                                        center: .center, startRadius: 26, endRadius: 83))
-                .frame(width: 172, height: 172)
-            Circle().strokeBorder(.primary.opacity(0.10), lineWidth: 1.5).frame(width: 111, height: 111)
-            Circle()
-                .trim(from: 0, to: error != nil ? 0.24 : [0.24, 0.55, 0.88][stage])
-                .stroke(AngularGradient(colors: [accent, accent.opacity(0.48), accent], center: .center),
-                        style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
-                .rotationEffect(.degrees(-90)).frame(width: 109, height: 109)
-            if error == nil && !reduceMotion {
-                TimelineView(.animation(minimumInterval: 1 / 24)) { context in
-                    let rotation = context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 4) * 90
-                    Circle().trim(from: 0, to: 0.065).stroke(accent.opacity(0.35), style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                        .rotationEffect(.degrees(rotation)).frame(width: 122, height: 122)
-                }
+            RoundedRectangle(cornerRadius: 22, style: .continuous)
+                .fill(.white.opacity(0.065))
+                .overlay(RoundedRectangle(cornerRadius: 22, style: .continuous).strokeBorder(.white.opacity(0.10)))
+                .frame(width: 84, height: 84)
+                .shadow(color: accent.opacity(0.13), radius: 14)
+            if store.project?.iconData != nil || store.project?.iconURL != nil {
+                ProjectIdentityIcon(project: store.project, size: 60)
+            } else {
+                Image(systemName: "sparkles").font(.system(size: 34, weight: .medium))
+                    .foregroundStyle(accent)
             }
-            ProjectIdentityIcon(project: store.project, size: 68)
-                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(.white.opacity(0.13)))
-                .shadow(color: .black.opacity(scheme == .dark ? 0.38 : 0.14), radius: 10, x: 0, y: 5)
-        }.frame(width: 145, height: 145).accessibilityHidden(true)
+            Canvas { context, _ in
+                let count = error == nil ? stage.completedParticles : 0
+                let pulse = time == 0 ? 0.5 : 0.55 + 0.45 * sin(time * 3.4)
+                for (index, point) in Self.particlePositions.enumerated() {
+                    let lit = index < count
+                    let leading = lit && index >= count - 3
+                    let radius: CGFloat = leading ? 2.4 + 0.75 * pulse : 2
+                    let dot = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                                    width: radius * 2, height: radius * 2))
+                    if leading {
+                        context.drawLayer { glow in
+                            glow.addFilter(.blur(radius: 3))
+                            glow.fill(dot, with: .color(accent.opacity(0.66 * pulse)))
+                        }
+                    }
+                    context.fill(dot, with: .color(lit ? accent.opacity(leading ? 0.75 + 0.22 * pulse : 0.60)
+                                                        : .white.opacity(0.16)))
+                }
+            }.frame(width: 102, height: 102)
+        }.frame(width: 102, height: 102).accessibilityHidden(true)
     }
+
+    private func skeleton(at time: TimeInterval) -> some View {
+        let widths: [(CGFloat, CGFloat)] = [(96, 44), (78, 56), (110, 36)]
+        return VStack(spacing: 8) {
+            ForEach(widths.indices, id: \.self) { index in
+                HStack(spacing: 10) {
+                    Circle().frame(width: 14, height: 14)
+                    Capsule().frame(width: widths[index].0, height: 6)
+                    Capsule().frame(width: widths[index].1, height: 6)
+                    Spacer(minLength: 0)
+                }.foregroundStyle(.white.opacity(0.145)).padding(.horizontal, 10).frame(height: 32)
+                    .background(.white.opacity(0.05))
+                    .overlay {
+                        if time != 0 {
+                            GeometryReader { geometry in
+                                let phase = (time + Double(2 - index) * 0.26).truncatingRemainder(dividingBy: 2.4) / 2.4
+                                LinearGradient(colors: [.clear, .white.opacity(0.08), .clear],
+                                               startPoint: .leading, endPoint: .trailing)
+                                    .frame(width: geometry.size.width * 0.7)
+                                    .offset(x: geometry.size.width * (phase * 1.7 - 0.7))
+                            }
+                        }
+                    }.clipShape(RoundedRectangle(cornerRadius: 10))
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
+    }
+
+    private static let particlePositions: [CGPoint] = {
+        var outline = Path()
+        outline.move(to: CGPoint(x: 51, y: 3))
+        outline.addArc(tangent1End: CGPoint(x: 99, y: 3), tangent2End: CGPoint(x: 99, y: 99), radius: 27)
+        outline.addArc(tangent1End: CGPoint(x: 99, y: 99), tangent2End: CGPoint(x: 3, y: 99), radius: 27)
+        outline.addArc(tangent1End: CGPoint(x: 3, y: 99), tangent2End: CGPoint(x: 3, y: 3), radius: 27)
+        outline.addArc(tangent1End: CGPoint(x: 3, y: 3), tangent2End: CGPoint(x: 51, y: 3), radius: 27)
+        outline.addLine(to: CGPoint(x: 51, y: 3))
+        return (0..<40).compactMap { index in
+            let start = CGFloat(index) / 40
+            return outline.trimmedPath(from: start, to: start + 0.001).currentPoint
+        }
+    }()
 }

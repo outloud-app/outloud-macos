@@ -1,92 +1,165 @@
 import SwiftUI
 import WebKit
 
-/// Official player URLs stay usable when individual signed media links expire.
+/// The original platform can supply the video stream when it has no standalone URL.
 struct PlatformMediaEmbed: NSViewRepresentable {
     let url: URL
-    var publicPost = false
-    var onReady: () -> Void = {}
-    var onFailure: () -> Void = {}
+    let platform: Platform
+    let publicationID: String
+    let onReady: (_ ratio: CGFloat) -> Void
+    let onFailure: () -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
+
     func makeNSView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.websiteDataStore = .nonPersistent()
-        // The view is mounted only after the native Play button is pressed.
         config.mediaTypesRequiringUserActionForPlayback = []
-        config.userContentController.add(context.coordinator, name: "outloudPlayback")
-        config.userContentController.addUserScript(WKUserScript(source: Self.playbackObserver,
-            injectionTime: .atDocumentStart, forMainFrameOnly: true))
-        let view = WKWebView(frame: .zero, configuration: config)
+        let content = config.userContentController
+        content.add(context.coordinator, contentWorld: .defaultClient, name: "outloudPlayback")
+        content.addUserScript(WKUserScript(source: playbackScript, injectionTime: .atDocumentStart,
+                                           forMainFrameOnly: true, in: .defaultClient))
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 360, height: 480), configuration: config)
         view.navigationDelegate = context.coordinator
+        view.underPageBackgroundColor = .black
+        context.coordinator.url = url
+        context.coordinator.onReady = onReady
+        context.coordinator.onFailure = onFailure
+        view.load(URLRequest(url: url, timeoutInterval: 14))
         return view
     }
 
     func updateNSView(_ view: WKWebView, context: Context) {
         context.coordinator.onReady = onReady
         context.coordinator.onFailure = onFailure
-        context.coordinator.publicPost = publicPost
-        guard context.coordinator.loadedURL != url else { return }
-        // Load the official player as the main document. A local HTML wrapper
-        // gives TikTok a cross-origin iframe and can suppress in-app playback.
-        context.coordinator.loadedURL = url
-        view.load(URLRequest(url: url, timeoutInterval: 12))
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
-        coordinator.onReady = {}
-        coordinator.onFailure = {}
-        view.stopLoading()
-        view.configuration.userContentController.removeScriptMessageHandler(forName: "outloudPlayback")
+        coordinator.onReady = nil
+        coordinator.onFailure = nil
         view.navigationDelegate = nil
+        view.pauseAllMediaPlayback(completionHandler: nil)
+        view.stopLoading()
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "outloudPlayback", contentWorld: .defaultClient)
+        view.loadHTMLString("", baseURL: nil)
     }
 
-    private static let playbackObserver = """
-        const post = state => window.webkit.messageHandlers.outloudPlayback.postMessage(state);
-        addEventListener("message", event => {
-            if (event.origin !== location.origin || !event.data?.["x-tiktok-player"]) return;
-            if (event.data.type === "onPlayerReady") post("ready");
-            if (event.data.type === "onPlayerError" && event.data.value?.errorCode !== 3002) post("failed");
-        });
-        addEventListener("loadedmetadata", event => {
-            if (event.target instanceof HTMLVideoElement) post("ready");
-        }, true);
-        addEventListener("error", event => {
-            if (event.target instanceof HTMLVideoElement && event.target.error?.code !== 1) post("failed");
-        }, true);
-        """
+    private var playbackScript: String {
+        // TikTok preloads neighboring posts. Select only the requested video.
+        let target = platform == .tiktok ? """
+            document.querySelector('[id^="xgwrapper-"][id$="-\(publicationID)"] video')
+            """ : "document.querySelector('video')"
+        return """
+            (() => {
+                const send = value => webkit.messageHandlers.outloudPlayback.postMessage(value);
+                const style = document.createElement('style');
+                style.textContent = `
+                    html, body { background: #000 !important; }
+                    body, body * { visibility: hidden !important; }
+                    body [data-outloud-video-host], body [data-outloud-video] {
+                        visibility: visible !important; pointer-events: auto !important;
+                        position: fixed !important; inset: 0 !important;
+                        width: 100vw !important; height: 100vh !important;
+                        max-width: none !important; max-height: none !important;
+                        margin: 0 !important; object-fit: contain !important; transform: none !important;
+                        opacity: 1 !important; z-index: 2147483647 !important; background: #000 !important;
+                    }
+                    html[data-outloud-playing], html[data-outloud-playing] body {
+                        overflow: hidden !important; overscroll-behavior: none !important;
+                    }
+                `;
+                let current, host, announced = false, lastAttempt = 0, activatedPlay = false;
+                const show = v => {
+                    if (announced || v !== current || v.videoWidth === 0 || v.videoHeight === 0 ||
+                        !(v.readyState >= 2 && v.currentTime > 0)) return;
+                    if (!host) {
+                        host = document.createElement('div');
+                        host.setAttribute('data-outloud-video-host', '');
+                        document.body.append(host);
+                        v.setAttribute('data-outloud-video', '');
+                        host.append(v);
+                        v.controls = true;
+                        v.playsInline = true;
+                        document.documentElement.setAttribute('data-outloud-playing', '');
+                        return;
+                    }
+                    if (getComputedStyle(document.body).visibility !== 'hidden' ||
+                        getComputedStyle(v).position !== 'fixed') {
+                        send('failed');
+                        clearInterval(timer);
+                        return;
+                    }
+                    announced = true;
+                    clearInterval(timer);
+                    send(v.videoWidth / v.videoHeight);
+                };
+                const tick = () => {
+                    if (!style.isConnected && document.documentElement) document.documentElement.append(style);
+                    const v = host ? host.querySelector('video') : \(target);
+                    if (!v) {
+                        if (\(platform == .x ? "true" : "false") && !activatedPlay) {
+                            const play = document.querySelector('button[aria-label^="Play Video"], button[data-testid="playButton"]');
+                            if (play) { activatedPlay = true; play.click(); }
+                        }
+                        return;
+                    }
+                    if (current !== v) {
+                        if (current) {
+                            current.pause();
+                            current.removeAttribute('data-outloud-video');
+                            send('failed');
+                            clearInterval(timer);
+                            return;
+                        }
+                        current = v;
+                        v.addEventListener('error', () => send('failed'), { once: true });
+                    }
+                    if (!announced && v.paused && v.currentSrc && performance.now() - lastAttempt > 400) {
+                        lastAttempt = performance.now();
+                        v.play().catch(() => {});
+                    }
+                    show(v);
+                };
+                document.addEventListener('play', event => {
+                    if (host && event.target instanceof HTMLVideoElement && event.target !== current) event.target.pause();
+                }, true);
+                const timer = setInterval(tick, 100);
+                document.addEventListener('DOMContentLoaded', tick, { once: true });
+                addEventListener('pagehide', () => clearInterval(timer), { once: true });
+                tick();
+            })();
+            """
+    }
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
-        var onReady: () -> Void = {}
-        var onFailure: () -> Void = {}
-        var loadedURL: URL?
-        var publicPost = false
+        var url: URL?
+        var onReady: ((CGFloat) -> Void)?
+        var onFailure: (() -> Void)?
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
             let origin = message.frameInfo.securityOrigin
-            guard message.frameInfo.isMainFrame, origin.protocol == "https", origin.host == loadedURL?.host,
-                  let state = message.body as? String else { return }
-            if state == "ready" { onReady() }
-            if state == "failed" && !publicPost { onFailure() }
-        }
-
-        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-            guard let loadedURL, webView.url?.host == loadedURL.host else { return }
-            if publicPost || loadedURL.host != "www.tiktok.com" { onReady() }
+            guard message.frameInfo.isMainFrame, origin.protocol == "https", origin.host == url?.host else { return }
+            if let ratio = message.body as? Double, ratio.isFinite, (0.1...10).contains(ratio) {
+                onReady?(CGFloat(ratio))
+            } else if message.body as? String == "failed" {
+                onFailure?()
+            }
         }
 
         func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
-            if (error as NSError).code != NSURLErrorCancelled { onFailure() }
+            if (error as NSError).code != NSURLErrorCancelled { onFailure?() }
         }
 
         func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
-            if (error as NSError).code != NSURLErrorCancelled { onFailure() }
+            if (error as NSError).code != NSURLErrorCancelled { onFailure?() }
         }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { onFailure?() }
 
         func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse,
                      decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
             if response.isForMainFrame, let http = response.response as? HTTPURLResponse, http.statusCode >= 400 {
-                onFailure()
+                onFailure?()
                 decisionHandler(.cancel)
             } else {
                 decisionHandler(.allow)
@@ -95,12 +168,15 @@ struct PlatformMediaEmbed: NSViewRepresentable {
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
-            guard let target = action.request.url else { decisionHandler(.cancel); return }
-            if action.navigationType == .linkActivated && (target.host != loadedURL?.host || !publicPost) {
+            guard action.navigationType != .linkActivated, let frame = action.targetFrame else {
                 decisionHandler(.cancel); return
             }
-            if action.targetFrame?.isMainFrame == true, target.host != loadedURL?.host {
-                decisionHandler(.cancel); return
+            if frame.isMainFrame {
+                guard let target = action.request.url, target.scheme == "https", target.host == url?.host,
+                      target.path == url?.path, target.query == url?.query else {
+                    onFailure?()
+                    decisionHandler(.cancel); return
+                }
             }
             decisionHandler(.allow)
         }
@@ -148,18 +224,5 @@ struct PlatformMediaEmbed: NSViewRepresentable {
         guard path.count == 2, ["p", "reel", "tv"].contains(String(path[0])),
               path[1].range(of: "^[A-Za-z0-9_-]{3,80}$", options: .regularExpression) != nil else { return nil }
         return URL(string: "https://www.instagram.com/\(path[0])/\(path[1])/embed/")
-    }
-    static func tiktokURL(_ original: String?, controls: Bool, autoplay: Bool = false) -> URL? {
-        guard let original, let source = URL(string: original), source.scheme == "https",
-              ["tiktok.com", "www.tiktok.com"].contains(source.host ?? ""), source.user == nil, source.password == nil,
-              source.port == nil else { return nil }
-        let path = source.path.split(separator: "/")
-        guard path.count == 3, path[0].hasPrefix("@"), path[1] == "video",
-              (10...25).contains(path[2].count), path[2].allSatisfy(\.isNumber) else { return nil }
-        var url = URLComponents(string: "https://www.tiktok.com/player/v1/\(path[2])")!
-        url.queryItems = [URLQueryItem(name: "autoplay", value: autoplay ? "1" : "0"), URLQueryItem(name: "loop", value: "0"),
-            URLQueryItem(name: "controls", value: controls ? "1" : "0"), URLQueryItem(name: "description", value: "0"),
-            URLQueryItem(name: "music_info", value: "0"), URLQueryItem(name: "rel", value: "0")]
-        return url.url
     }
 }
