@@ -42,6 +42,7 @@ final class WorkspaceStore {
     private(set) var preparingProjectID: UUID?
     private var selectionBeforePreparation: UUID?
     var preparationMilestones: [String: String] = [:]
+    private(set) var preparationReady = false
     var isHydrating = false
     private var hydrationTask: Task<Void, Never>?
     private var researchTask: Task<Void, Never>?
@@ -229,6 +230,7 @@ final class WorkspaceStore {
 
     func openPreparedProject() {
         guard let id = preparingProjectID, let index = projects.firstIndex(where: { $0.id == id }) else { return }
+        preparationReady = false
         projects[index].initialResearchPending = false
         guard persist(includingPreparation: true) else {
             projects[index].initialResearchPending = true
@@ -352,6 +354,7 @@ final class WorkspaceStore {
         selectedProjectID = selectionBeforePreparation
         selectionBeforePreparation = nil
         preparationMilestones = [:]
+        preparationReady = false
         preparingProjectID = nil
     }
 
@@ -510,7 +513,7 @@ final class WorkspaceStore {
                     researchErrors[projectID] = final.error ?? ResearchError.response.localizedDescription
                 } else if preparingProjectID == projectID {
                     researchErrors[projectID] = nil
-                    openPreparedProject()
+                    preparationReady = true
                 }
             } catch {
                 if !Task.isCancelled, researchGeneration == generation {

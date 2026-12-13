@@ -21,6 +21,7 @@ struct ProjectPreparationView: View {
 
     private let accent = Color(hex: 0x7BDFC4)
     private let graphite = Color(hex: 0x252528)
+    private let finishingSweepDuration = 0.64
 
     private var error: String? {
         store.preparingProjectID.flatMap { store.researchErrors[$0] }?
@@ -30,7 +31,7 @@ struct ProjectPreparationView: View {
 
     private var stage: Stage {
         let states = store.preparationMilestones
-        if states["organization"] == "active" || states["organization"] == "complete" { return .opening }
+        if store.preparationReady || states["organization"] == "active" || states["organization"] == "complete" { return .opening }
         if states["product"] == "complete" && states["audience"] == "complete" { return .preparing }
         return .reading
     }
@@ -53,22 +54,25 @@ struct ProjectPreparationView: View {
             case .opening: "Finishing the setup"
             }
         }
+    }
 
-        var completedParticles: Int {
-            switch self {
-            case .reading: 4
-            case .preparing: 19
-            case .opening: 39
-            }
+    private var confirmedParticles: Double {
+        if error != nil { return 0 }
+        if store.preparationReady { return Double(PreparationRing.particleCount) }
+        switch stage {
+        case .reading: return 4
+        case .preparing:
+            let settled = ResearchSection.allCases.filter {
+                ["complete", "partial", "failed"].contains(store.preparationMilestones[$0.rawValue] ?? "")
+            }.count
+            return Double(19 + 6 * settled)
+        case .opening: return 38
         }
     }
 
     var body: some View {
-        let paused = reduceMotion || error != nil
         VStack(spacing: 0) {
-            TimelineView(.animation(minimumInterval: 1 / 24, paused: paused)) { tick in
-                centerpiece(at: paused ? 0 : tick.date.timeIntervalSinceReferenceDate)
-            }.padding(.bottom, 20)
+            centerpiece.padding(.bottom, 20)
 
             if let error {
                 statusLabel(title: "Couldn’t finish setup", subtitle: error)
@@ -101,6 +105,17 @@ struct ProjectPreparationView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, .dark)
+        .task(id: store.preparationReady) {
+            guard store.preparationReady, let projectID = store.preparingProjectID else { return }
+            if !reduceMotion {
+                try? await Task.sleep(for: .seconds(finishingSweepDuration + 0.08))
+            }
+            while ProjectWindowMorph.isTransitioning && !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(30))
+            }
+            guard !Task.isCancelled, store.preparingProjectID == projectID else { return }
+            store.openPreparedProject()
+        }
     }
 
     private var progressStatus: some View {
@@ -131,8 +146,10 @@ struct ProjectPreparationView: View {
         }.multilineTextAlignment(.center)
     }
 
-    private func centerpiece(at time: TimeInterval) -> some View {
-        ZStack {
+    private var centerpiece: some View {
+        let paused = reduceMotion || error != nil
+        let particles = confirmedParticles
+        return ZStack {
             RoundedRectangle(cornerRadius: 25, style: .continuous)
                 .fill(.white.opacity(0.066))
                 .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).strokeBorder(.white.opacity(0.11)))
@@ -144,25 +161,9 @@ struct ProjectPreparationView: View {
                 Image(systemName: "sparkles").font(.system(size: 34, weight: .medium))
                     .foregroundStyle(accent)
             }
-            Canvas { context, _ in
-                let count = error == nil ? stage.completedParticles : 0
-                let pulse = time == 0 ? 0.5 : 0.55 + 0.45 * sin(time * 3.4)
-                for (index, point) in Self.particlePositions.enumerated() {
-                    let lit = index < count
-                    let leading = lit && index >= count - 3
-                    let radius: CGFloat = leading ? 2.4 + 0.75 * pulse : 2
-                    let dot = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
-                                                    width: radius * 2, height: radius * 2))
-                    if leading {
-                        context.drawLayer { glow in
-                            glow.addFilter(.blur(radius: 3))
-                            glow.fill(dot, with: .color(accent.opacity(0.66 * pulse)))
-                        }
-                    }
-                    context.fill(dot, with: .color(lit ? accent.opacity(leading ? 0.75 + 0.22 * pulse : 0.60)
-                                                        : .white.opacity(0.16)))
-                }
-            }.frame(width: 116, height: 116)
+            PreparationRing(particles: particles, accent: accent, paused: paused)
+                .animation(paused ? nil : .easeInOut(duration: store.preparationReady ? finishingSweepDuration : 1.4),
+                           value: particles)
         }.frame(width: 116, height: 116).accessibilityHidden(true)
     }
 
@@ -191,6 +192,42 @@ struct ProjectPreparationView: View {
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
+}
+
+private struct PreparationRing: View, Animatable {
+    static let particleCount = 40
+    var particles: Double
+    let accent: Color
+    let paused: Bool
+
+    var animatableData: Double {
+        get { particles }
+        set { particles = newValue }
+    }
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: paused)) { tick in
+            let pulse = paused ? 0.5 : 0.55 + 0.45 * sin(tick.date.timeIntervalSinceReferenceDate * 3.4)
+            Canvas { context, _ in
+                for (index, point) in Self.particlePositions.enumerated() {
+                    let fill = min(1, max(0, particles - Double(index)))
+                    let distance = abs(particles - (Double(index) + 0.5))
+                    let leading = fill * max(0, 1 - distance / 3)
+                    let radius = 2 + leading * (0.4 + 0.75 * pulse)
+                    let dot = Path(ellipseIn: CGRect(x: point.x - radius, y: point.y - radius,
+                                                    width: radius * 2, height: radius * 2))
+                    if leading > 0 {
+                        context.drawLayer { glow in
+                            glow.addFilter(.blur(radius: 3))
+                            glow.fill(dot, with: .color(accent.opacity(leading * 0.66 * pulse)))
+                        }
+                    }
+                    context.fill(dot, with: .color(.white.opacity(0.16 * (1 - fill))))
+                    context.fill(dot, with: .color(accent.opacity(0.60 * fill + (0.15 + 0.22 * pulse) * leading)))
+                }
+            }
+        }.frame(width: 116, height: 116)
+    }
 
     private static let particlePositions: [CGPoint] = {
         var outline = Path()
@@ -200,8 +237,8 @@ struct ProjectPreparationView: View {
         outline.addArc(tangent1End: CGPoint(x: 3, y: 113), tangent2End: CGPoint(x: 3, y: 3), radius: 30)
         outline.addArc(tangent1End: CGPoint(x: 3, y: 3), tangent2End: CGPoint(x: 58, y: 3), radius: 30)
         outline.addLine(to: CGPoint(x: 58, y: 3))
-        return (0..<40).compactMap { index in
-            let start = CGFloat(index) / 40
+        return (0..<particleCount).compactMap { index in
+            let start = CGFloat(index) / CGFloat(particleCount)
             return outline.trimmedPath(from: start, to: start + 0.001).currentPoint
         }
     }()
