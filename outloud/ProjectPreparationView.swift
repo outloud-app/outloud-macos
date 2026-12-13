@@ -35,7 +35,7 @@ struct ProjectPreparationView: View {
         return .reading
     }
 
-    private enum Stage: Equatable {
+    private enum Stage: Hashable {
         case reading, preparing, opening
 
         var title: String {
@@ -64,31 +64,28 @@ struct ProjectPreparationView: View {
     }
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion || error != nil)) { tick in
-            let time = reduceMotion || error != nil ? 0 : tick.date.timeIntervalSinceReferenceDate
-            VStack(spacing: 0) {
-                centerpiece(at: time).padding(.bottom, 20)
-                VStack(spacing: 8) {
-                    Text(error == nil ? stage.title : "Couldn’t finish setup")
-                        .font(.system(size: 25, weight: .semibold)).tracking(-0.65)
-                        .foregroundStyle(Color(hex: 0xF5F5F7)).accessibilityAddTraits(.isHeader)
-                    Text(error ?? stage.subtitle)
-                        .font(.system(size: 15)).foregroundStyle(Color(hex: 0xB1B1B9)).lineLimit(4)
-                }.multilineTextAlignment(.center)
-                    .contentTransition(.opacity)
+        let paused = reduceMotion || error != nil
+        VStack(spacing: 0) {
+            TimelineView(.animation(minimumInterval: 1 / 24, paused: paused)) { tick in
+                centerpiece(at: paused ? 0 : tick.date.timeIntervalSinceReferenceDate)
+            }.padding(.bottom, 20)
+
+            if let error {
+                statusLabel(title: "Couldn’t finish setup", subtitle: error)
                     .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.updatesFrequently)
-                if error == nil {
-                    skeleton(at: time).frame(maxWidth: 342).padding(.top, 34)
-                } else {
-                    HStack(spacing: 10) {
-                        Button("Save and open") { store.openPreparedProject() }.buttonStyle(.bordered)
-                        Button("Try again") { store.refreshResearch() }.buttonStyle(.borderedProminent)
-                    }.padding(.top, 16)
-                }
-            }.padding(.horizontal, 28).padding(.top, 137)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                HStack(spacing: 10) {
+                    Button("Save and open") { store.openPreparedProject() }.buttonStyle(.bordered)
+                    Button("Try again") { store.refreshResearch() }.buttonStyle(.borderedProminent)
+                }.padding(.top, 16)
+            } else {
+                progressStatus
+                TimelineView(.animation(minimumInterval: 1 / 24, paused: reduceMotion)) { tick in
+                    skeleton(at: reduceMotion ? 0 : tick.date.timeIntervalSinceReferenceDate)
+                }.frame(maxWidth: 368).padding(.top, 34)
+            }
         }
+        .padding(.horizontal, 28).padding(.top, 137)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .background {
             ZStack {
                 if !reduceTransparency { NativePanelSurface(blending: .behindWindow) }
@@ -104,7 +101,34 @@ struct ProjectPreparationView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, .dark)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: stage)
+    }
+
+    private var progressStatus: some View {
+        let stage = stage
+        let roll = AnyTransition.asymmetric(
+            insertion: .move(edge: .bottom).combined(with: .opacity),
+            removal: .move(edge: .top).combined(with: .opacity)
+        )
+        return ZStack {
+            statusLabel(title: stage.title, subtitle: stage.subtitle)
+                .id(stage)
+                .transition(reduceMotion ? .identity : roll)
+        }
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.48), value: stage)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(stage.title), \(stage.subtitle)")
+        .accessibilityAddTraits([.isHeader, .updatesFrequently])
+    }
+
+    private func statusLabel(title: String, subtitle: String) -> some View {
+        VStack(spacing: 8) {
+            Text(title).font(.system(size: 25, weight: .semibold)).tracking(-0.65)
+                .foregroundStyle(Color(hex: 0xF5F5F7)).accessibilityAddTraits(.isHeader)
+            Text(subtitle).font(.system(size: 15))
+                .foregroundStyle(Color(hex: 0xB1B1B9)).lineLimit(4)
+        }.multilineTextAlignment(.center)
     }
 
     private func centerpiece(at time: TimeInterval) -> some View {
@@ -143,15 +167,15 @@ struct ProjectPreparationView: View {
     }
 
     private func skeleton(at time: TimeInterval) -> some View {
-        let widths: [(CGFloat, CGFloat)] = [(130, 53), (99, 72), (148, 42)]
-        return VStack(spacing: 8) {
+        let widths: [(CGFloat, CGFloat)] = [(144, 59), (110, 79), (164, 46)]
+        return VStack(spacing: 9) {
             ForEach(widths.indices, id: \.self) { index in
-                HStack(spacing: 11) {
-                    Circle().frame(width: 17, height: 17)
-                    Capsule().frame(width: widths[index].0, height: 7)
-                    Capsule().frame(width: widths[index].1, height: 7)
+                HStack(spacing: 12) {
+                    Circle().frame(width: 20, height: 20)
+                    Capsule().frame(width: widths[index].0, height: 8)
+                    Capsule().frame(width: widths[index].1, height: 8)
                     Spacer(minLength: 0)
-                }.foregroundStyle(.white.opacity(0.148)).padding(.horizontal, 12).frame(height: 34)
+                }.foregroundStyle(.white.opacity(0.148)).padding(.horizontal, 14).frame(height: 40)
                     .background(.white.opacity(0.048))
                     .overlay {
                         if time != 0 {
@@ -163,7 +187,7 @@ struct ProjectPreparationView: View {
                                     .offset(x: geometry.size.width * (phase * 1.7 - 0.7))
                             }
                         }
-                    }.clipShape(RoundedRectangle(cornerRadius: 10))
+                    }.clipShape(RoundedRectangle(cornerRadius: 11))
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
