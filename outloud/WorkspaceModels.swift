@@ -35,6 +35,11 @@ enum WorkspacePage: String, CaseIterable, Identifiable {
     }
 }
 
+enum FollowingFilter: String, CaseIterable, Identifiable {
+    case all = "All", accounts = "Accounts", topics = "Topics"
+    var id: Self { self }
+}
+
 enum Platform: String, Codable, CaseIterable, Identifiable {
     case instagram = "Instagram", tiktok = "TikTok", reddit = "Reddit", x = "X", web = "Web"
     var id: String { rawValue }

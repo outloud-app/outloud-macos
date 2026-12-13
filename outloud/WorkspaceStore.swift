@@ -12,7 +12,7 @@ final class WorkspaceStore {
     var discoveryLane = "For You"
     var focusedTargetID: UUID?
     var focusedCompetitorID: String?
-    var followingFilter = "All"
+    var followingFilter: FollowingFilter = .all
     var projects: [Project] = []
     var selectedProjectID: UUID?
     var references: [ReferenceItem] = []
@@ -187,7 +187,7 @@ final class WorkspaceStore {
         searchText = ""
         focusedTargetID = nil
         focusedCompetitorID = nil
-        followingFilter = "All"
+        followingFilter = .all
         if researchingProjectID != id {
             researchTask?.cancel()
             researchGeneration += 1
@@ -356,6 +356,13 @@ final class WorkspaceStore {
         navigate(.discover)
         discoveryLane = lane
         discoverOpenedFromHome = fromHome
+    }
+
+    func openFollowingFromHome() {
+        focusedTargetID = nil
+        focusedCompetitorID = nil
+        followingFilter = .all
+        navigate(.following)
     }
 
     func openSettings(_ section: WorkspaceSettingsSection = .general) {
@@ -723,6 +730,30 @@ final class WorkspaceStore {
             let tokens = Set(text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }))
             return !words.isEmpty && words.allSatisfy { tokens.contains($0) }
         }
+    }
+
+    func followingReferences(filter: FollowingFilter = .all, targetID: UUID? = nil,
+                             competitorID: String? = nil, legacyCompetitorPostIDs: Set<String> = []) -> [ReferenceItem] {
+        var eligible = Set<String>()
+        if let competitorID {
+            eligible = legacyCompetitorPostIDs
+            eligible.formUnion(sectionReferences(.competitors)
+                .filter { $0.competitorIDs.contains(competitorID) }.map(\.id))
+        } else if let targetID, let target = projectTargets.first(where: { $0.id == targetID }) {
+            eligible.formUnion(references(for: target).map(\.id))
+        } else {
+            if filter != .topics {
+                eligible.formUnion(sectionReferences(.competitors).map(\.id))
+            }
+            for target in projectTargets where filter == .all || (filter == .accounts) == (target.profileURL != nil) {
+                eligible.formUnion(references(for: target).map(\.id))
+            }
+        }
+        return projectReferences.filter { eligible.contains($0.id) && !$0.isIndexedOnly }
+            .sorted {
+                if $0.createdAt == $1.createdAt { return $0.id < $1.id }
+                return $0.createdAt > $1.createdAt
+            }
     }
 
     func exportDraft(_ draft: StudioDraft) {

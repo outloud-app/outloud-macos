@@ -3,7 +3,7 @@ import SwiftUI
 struct FollowingView: View {
     @Bindable var store: WorkspaceStore
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    private var filter: Filter { Filter(rawValue: store.followingFilter) ?? .all }
+    private var filter: FollowingFilter { store.followingFilter }
     private var selectedCompetitor: String? { store.focusedCompetitorID }
     @State private var showSources = false
     @State private var addAfterSources = false
@@ -12,11 +12,6 @@ struct FollowingView: View {
     @State private var editingBusiness: Business?
     @State private var editAfterSources: Business?
     @State private var officialLink = ""
-
-    enum Filter: String, CaseIterable, Identifiable {
-        case all = "All", accounts = "Accounts", topics = "Topics"
-        var id: Self { self }
-    }
 
     struct Business: Identifiable {
         let id: String
@@ -82,29 +77,9 @@ struct FollowingView: View {
     }
 
     private var posts: [ReferenceItem] {
-        let targets = store.projectTargets
-        var eligible = Set<String>()
-        if let selectedCompetitor {
-            eligible.formUnion(store.sectionReferences(.competitors)
-                .filter { $0.competitorIDs.contains(selectedCompetitor) }.map(\.id))
-            if let business = businesses.first(where: { $0.id == selectedCompetitor }) {
-                eligible.formUnion(business.legacyIDs)
-            }
-        } else if let id = store.focusedTargetID, let target = targets.first(where: { $0.id == id }) {
-            eligible.formUnion(store.references(for: target).map(\.id))
-        } else {
-            if filter != .topics {
-                eligible.formUnion(store.sectionReferences(.competitors).map(\.id))
-            }
-            for target in targets where filter == .all || (filter == .accounts) == (target.profileURL != nil) {
-                eligible.formUnion(store.references(for: target).map(\.id))
-            }
-        }
-        return store.projectReferences.filter { eligible.contains($0.id) && !$0.isIndexedOnly }
-            .sorted {
-                if $0.createdAt == $1.createdAt { return $0.id < $1.id }
-                return $0.createdAt > $1.createdAt
-            }
+        let legacyIDs = selectedCompetitor.flatMap { id in businesses.first(where: { $0.id == id })?.legacyIDs }
+        return store.followingReferences(filter: filter, targetID: store.focusedTargetID,
+                                         competitorID: selectedCompetitor, legacyCompetitorPostIDs: legacyIDs ?? [])
     }
 
     var body: some View {
@@ -168,7 +143,7 @@ struct FollowingView: View {
             Text("Use \(business.name)’s website, App Store, or Google Play link to display their icon.")
         }
         .onChange(of: store.selectedProjectID) { _, _ in
-            store.followingFilter = Filter.all.rawValue
+            store.followingFilter = .all
             store.focusedCompetitorID = nil
             query = ""
         }
@@ -192,9 +167,9 @@ struct FollowingView: View {
     private func timeline(wide: Bool, wideMedia: Bool) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 23) {
-                ForEach(Filter.allCases) { option in
+                ForEach(FollowingFilter.allCases) { option in
                     Button {
-                        store.followingFilter = option.rawValue
+                        store.followingFilter = option
                         store.focusedCompetitorID = nil
                         store.focusedTargetID = nil
                     } label: {
@@ -324,7 +299,7 @@ struct FollowingView: View {
                                             store.focusedCompetitorID = business.id
                                             store.focusedTargetID = nil
                                             store.selectedReference = nil
-                                            store.followingFilter = Filter.accounts.rawValue
+                                            store.followingFilter = .accounts
                                             showSources = false
                                         } mark: {
                                             FollowingBrandMark(name: business.name, officialURL: officialURL(for: business), size: 30)
@@ -375,7 +350,7 @@ struct FollowingView: View {
                         store.focusedTargetID = target.id
                         store.focusedCompetitorID = nil
                         store.selectedReference = nil
-                        store.followingFilter = (account ? Filter.accounts : Filter.topics).rawValue
+                        store.followingFilter = account ? .accounts : .topics
                         showSources = false
                     } mark: {
                         Group {

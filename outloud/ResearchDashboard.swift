@@ -237,9 +237,11 @@ private struct HomeResearchSections: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static func populatedSections(store: WorkspaceStore, references: [ReferenceItem]) -> [(String, [ReferenceItem])] {
-        [
-            ("Conversations", store.sectionReferences(.conversations).filter { item in references.contains(where: { $0.id == item.id }) && item.conversationStatus != "dismissed" }),
-            ("Competitors", store.sectionReferences(.competitors).filter { item in references.contains(where: { $0.id == item.id }) }),
+        let visibleIDs = Set(references.map(\.id))
+        return [
+            ("Conversations", store.sectionReferences(.conversations).filter { visibleIDs.contains($0.id) && $0.conversationStatus != "dismissed" }),
+            ("Competitors", store.sectionReferences(.competitors).filter { visibleIDs.contains($0.id) }),
+            ("Following", store.followingReferences().filter { visibleIDs.contains($0.id) }),
             ("Recently saved", references.filter { store.savedIDs.contains($0.id) })
         ].filter { !$0.1.isEmpty }
     }
@@ -248,8 +250,8 @@ private struct HomeResearchSections: View {
         ForEach(sections, id: \.0) { name, items in
             VStack(alignment: .leading, spacing: 12) {
                 ResearchBandHeader(title: name, subtitle: subtitle(name))
-                shelf(items, count: 5)
-                if items.count > 5 {
+                shelf(items, count: 5, opensConversation: name != "Following")
+                if items.count > 5 || name == "Following" {
                     Button { openLane(name) } label: { ResearchSeeAllLabel(section: name) }.buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
                 }
@@ -257,7 +259,7 @@ private struct HomeResearchSections: View {
         }
     }
 
-    private func shelf(_ items: [ReferenceItem], count: Int) -> some View {
+    private func shelf(_ items: [ReferenceItem], count: Int, opensConversation: Bool) -> some View {
         let first = Array(items.prefix(count))
         let more = Array(items.dropFirst(count).prefix(count))
         let short = first.indices.filter { !isMedia(first[$0]) }
@@ -266,9 +268,9 @@ private struct HomeResearchSections: View {
         return HStack(alignment: .top, spacing: 16) {
             ForEach(Array(first.enumerated()), id: \.element.id) { index, item in
                 VStack(alignment: .leading, spacing: 10) {
-                    card(item, interactive: true)
+                    card(item, interactive: true, opensConversation: opensConversation)
                     if let slot = columns.firstIndex(of: index), more.indices.contains(slot) {
-                        card(more[slot], interactive: false)
+                        card(more[slot], interactive: false, opensConversation: opensConversation)
                             .fixedSize(horizontal: false, vertical: true)
                             .frame(height: isMedia(more[slot]) ? 94 : 62, alignment: .top)
                             .blur(radius: 4)
@@ -289,8 +291,8 @@ private struct HomeResearchSections: View {
         item.category == "Video" || item.category == "Image"
     }
 
-    @ViewBuilder private func card(_ item: ReferenceItem, interactive: Bool) -> some View {
-        if item.belongs(to: .conversations) && !item.belongs(to: .competitors) {
+    @ViewBuilder private func card(_ item: ReferenceItem, interactive: Bool, opensConversation: Bool) -> some View {
+        if opensConversation && item.belongs(to: .conversations) && !item.belongs(to: .competitors) {
             ConversationFeedCard(store: store, item: item).onTapGesture {
                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) {
                     store.navigate(.conversations)
@@ -305,6 +307,7 @@ private struct HomeResearchSections: View {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23)) {
             switch name {
             case "Conversations": store.navigate(.conversations)
+            case "Following": store.openFollowingFromHome()
             case "Recently saved": store.navigate(.saved)
             default:
                 store.openDiscoverFromHome(lane: name == "Competitors" ? "Competitors" : "For You")
@@ -315,6 +318,7 @@ private struct HomeResearchSections: View {
         switch name {
         case "Conversations": "People talking about the problems you solve"
         case "Competitors": "References from products in your space"
+        case "Following": "Latest posts from your sources"
         case "Recently saved": "Your reference shelf"
         default: "Ideas and creative references from your niche"
         }

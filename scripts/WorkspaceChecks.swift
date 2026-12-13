@@ -65,6 +65,7 @@ struct WorkspaceChecks {
         store.addProject(name: "Second project", description: "Another product", audience: "Developers", website: "", color: .peach, iconURL: "https://example.com/product.png")
         precondition(store.projectReferences.isEmpty && store.projectDrafts.isEmpty && store.savedReferences.isEmpty)
         precondition(store.projectTargets.isEmpty)
+        precondition(store.followingReferences().isEmpty)
         store.importReference(title: "Reference", url: "https://example.com", note: "My notes", platform: .web)
         precondition(store.projectReferences.count == 1 && !store.projectReferences[0].isExample)
         let restored = WorkspaceStore(storageURL: file)
@@ -357,6 +358,19 @@ struct WorkspaceChecks {
         precondition(reopened.searchReferences("barcode InventoryKit").map(\.id) == [saved.id])
         precondition(reopened.searchReferences("spreadsheet").first?.isIndexedOnly == true)
         precondition(saved.sectionMemberships?["competitors"]?.attribution?.first?.publisher_role == "founder")
+        precondition(reopened.addTarget(name: "@builder", platform: .x, isAccount: true))
+        precondition(reopened.addTarget(name: "spreadsheet", platform: .reddit, isAccount: false))
+        precondition(reopened.addTarget(name: "still image", platform: .instagram, isAccount: false))
+        precondition(reopened.followingReferences().compactMap(\.canonicalPublicationID).sorted() == ["image", "text", "video"])
+        precondition(reopened.followingReferences(filter: .topics).compactMap(\.canonicalPublicationID) == ["image"])
+        precondition(reopened.followingReferences(competitorID: "business").compactMap(\.canonicalPublicationID) == ["text"])
+        reopened.followingFilter = .topics
+        reopened.focusedCompetitorID = "business"
+        reopened.focusedTargetID = reopened.projectTargets.first?.id
+        reopened.showHome()
+        reopened.openFollowingFromHome()
+        precondition(reopened.area == .workspace && reopened.page == .following && reopened.followingFilter == .all)
+        precondition(reopened.focusedCompetitorID == nil && reopened.focusedTargetID == nil)
         precondition(reopened.addTarget(name: "nutrition tracking", platform: .x, isAccount: false))
         precondition(reopened.researchingProjectID == nil)
         precondition(SupportLinks.contact.path == "wirebuilds@icloud.com")
