@@ -71,11 +71,7 @@ Backend:
 
 Native workspace behavior, from the repository root:
 
-    DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc \
-      -parse-as-library outloud/DesignSystem.swift outloud/WorkspaceModels.swift \
-      outloud/WorkspaceStore.swift scripts/WorkspaceChecks.swift \
-      -o /tmp/outloud-workspace-checks
-    /tmp/outloud-workspace-checks
+    scripts/check-workspace.sh
 
 The checks use temporary storage, not the real workspace. They cover project separation, reference import/save, drafts, watchlists, persistence across store recreation, deletion and unreadable-file preservation.
 
@@ -117,3 +113,7 @@ Recent projects support a native context menu and hover trash action. Deletion r
 Studio animation plays once per visit. About Save is enabled only after editable fields change; unchanged legacy profile fields do not prevent local appearance edits. Edit keywords opens the Research section and focuses/highlights the keyword field. Image import failures use a translucent, system-appearance-aware warning; uploaded icons must be square and under 10 MB. Strong horizontal trackpad swipes expand the delete capsule and request confirmation; deletion still requires typing the exact project name.
 
 Window navigation uses live destination layouts with a continuous native backing surface: resize first, then reveal fully laid-out content. Launcher/workspace bitmap covers are not used. Close Project is a no-op on the launcher and also dismisses an active setup flow. Motion diagnostics exercise both system appearances and repeated close commands in addition to launcher/setup/workspace routes.
+
+## Native source map
+
+Xcode mirrors the filesystem under outloud. App owns the scene, commands and shell. Core owns window movement, gestures and Keychain storage. Domain contains workspace models and navigation values. Data holds the versioned snapshot and research HTTP contracts. Features groups the main-actor WorkspaceStore, licensing controller, project editor, schedules, settings and research views by responsibility. Shared provides typography, colours, media and links. Keep resources and entitlement files at their original target paths. Run scripts/check-workspace.sh after model or persistence changes.

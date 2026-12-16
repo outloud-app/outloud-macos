@@ -24,6 +24,6 @@ extension Color {
 }
 SWIFT
 DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcrun swiftc -parse-as-library \
-    outloud/PlatformMediaEmbed.swift outloud/WorkspaceModels.swift outloud/ResearchClient.swift outloud/ResearchDelivery.swift outloud/SupportLinks.swift outloud/ProjectIconAsset.swift outloud/WorkspaceStore.swift \
+    outloud/Shared/PlatformMediaEmbed.swift outloud/Domain/*.swift outloud/Data/Storage/*.swift outloud/Data/API/ResearchContracts.swift outloud/Data/API/ResearchClient.swift outloud/Data/API/ResearchDelivery.swift outloud/Shared/SupportLinks.swift outloud/Features/Projects/ProjectIconAsset.swift outloud/Features/Workspace/WorkspaceStore.swift \
     scripts/WorkspaceChecks.swift "$task_dir/Support.swift" -o "$task_dir/checks"
 "$task_dir/checks"
