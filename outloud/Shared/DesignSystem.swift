@@ -58,6 +58,7 @@ struct AppButtonStyle: ButtonStyle {
             .background(primary ? Palette.text : Palette.elevated, in: Capsule())
             .overlay(Capsule().strokeBorder(primary ? Color.white.opacity(0.12) : Palette.border.opacity(0.65)))
             .shadow(color: .black.opacity(primary && enabled ? 0.08 : 0), radius: 3, y: 2)
+            .contentShape(Rectangle())
             .opacity(enabled ? (configuration.isPressed ? 0.78 : 1) : 0.4)
             .animation(.easeOut(duration: 0.16), value: configuration.isPressed)
     }

@@ -13,6 +13,8 @@ struct ProjectResearchControls: View {
     @State private var busy = false
     @State private var message: String?
     @State private var confirming = false
+    @State private var showingActivity = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var choosing = false
     private let lanes = ["conversations", "competitors", "for_you"]
     private var timezone: String { TimeZone.current.identifier }
@@ -66,7 +68,19 @@ struct ProjectResearchControls: View {
                     if forecast.until_reset > current.included || forecast.month > current.allowance {
                         Label("These schedules may exceed your included credits.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
-                    DisclosureGroup("Activity & limits") {
+                    Button {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showingActivity.toggle() }
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "clock.arrow.circlepath")
+                            Text("Activity & limits").font(AppFont.ui(14, weight: .medium))
+                            Spacer()
+                            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                                .rotationEffect(.degrees(showingActivity ? 90 : 0))
+                        }.foregroundStyle(Palette.mint).padding(.horizontal, 6)
+                            .frame(maxWidth: .infinity, minHeight: 40).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityValue(showingActivity ? "Expanded" : "Collapsed")
+                    if showingActivity {
                         VStack(alignment: .leading, spacing: 12) {
                             if let last = current.last_success { SettingValue("Last successful research", Date(timeIntervalSince1970: Double(last)).formatted()) }
                             if current.paused == true { Text("Saved schedule paused") }
@@ -80,7 +94,7 @@ struct ProjectResearchControls: View {
                             Text("All projects share credits. Estimates include every schedule. Viewing and Following are free. No automatic card charges.")
                                 .fixedSize(horizontal: false, vertical: true)
                             Text("Time zone · " + timezone)
-                        }.padding(.top, 12).foregroundStyle(Palette.secondary)
+                        }.padding(.horizontal, 6).foregroundStyle(Palette.secondary)
                     }
                 } else {
                     scheduleOptions.disabled(true)
@@ -131,7 +145,7 @@ struct ProjectResearchControls: View {
                             }
                             Spacer()
                             Image(systemName: "arrow.clockwise").foregroundStyle(Palette.mint)
-                        }.padding(14).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 13))
+                        }.padding(14).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 13)).contentShape(Rectangle())
                     }.buttonStyle(.plain).help("Refresh " + label(lane))
                 }
             }
@@ -143,9 +157,10 @@ struct ProjectResearchControls: View {
             ForEach(["Manual", "Together", "Individually"], id: \.self) { option in
                 Button { mode = option } label: {
                     Label(option, systemImage: option == "Manual" ? "hand.tap" : option == "Together" ? "square.stack" : "slider.horizontal.3")
-                        .font(AppFont.ui(13, weight: .medium)).frame(maxWidth: .infinity, minHeight: 36)
+                        .font(AppFont.ui(13, weight: .medium)).frame(maxWidth: .infinity, minHeight: 40)
                         .foregroundStyle(mode == option ? Palette.background : Palette.secondary)
                         .background(mode == option ? Palette.text : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                        .contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(mode == option ? .isSelected : [])
             }
         }.padding(4).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 13))

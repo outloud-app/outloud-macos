@@ -78,6 +78,7 @@ struct ProjectAboutView: View {
                             Text(tab).font(AppFont.ui(13, weight: .medium)).padding(.horizontal, 20).frame(height: 34)
                                 .foregroundStyle(section == tab ? Palette.background : Palette.secondary)
                                 .background(section == tab ? Palette.text : .clear, in: Capsule())
+                                .contentShape(Rectangle())
                         }.buttonStyle(.plain)
                     }
                 }.padding(4).background(fieldFill.opacity(0.75), in: Capsule()).padding(.bottom, 2)

@@ -57,7 +57,7 @@ struct WorkspaceSettings: View {
                         billingStatus
                     case .license: planSettings
                     case .privacy: privacySettings
-                    case .help: SettingsPanel("About the app", "info.circle") { AppInformationView() }
+                    case .help: AppInformationView()
                     }
                 }.frame(maxWidth: 730, alignment: .leading).padding(38)
                     .frame(maxWidth: .infinity)
@@ -112,7 +112,7 @@ struct WorkspaceSettings: View {
             SettingsSection("Sound & feedback") {
                 feedback("Project opening sound", "Play a sound when you open a project.", "speaker.wave.2", $setupSound)
                 Divider()
-                feedback("Trackpad haptics", "Feel a tap when you make a selection.", "hand.tap", $setupHaptics)
+                feedback("Trackpad haptics", "Feel a tap during project setup and when opening a project.", "hand.tap", $setupHaptics)
             }
             SettingsSection("Keyboard shortcuts") {
                 shortcut("Open settings", ["⌘", ","])
@@ -144,7 +144,7 @@ struct WorkspaceSettings: View {
                     }
                     if let date = parsedDate(usage.access_starts_at) { SettingValue("Access began", date.formatted(date: .long, time: .omitted)) }
                     if let date = parsedDate(usage.access_ends_at) { SettingValue("Paid through", date.formatted(date: .long, time: .omitted)) }
-                    Link("View plans", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
+                    SettingsAction("View plans", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
                 }
             } else if usageUnavailable {
                 Text("Your plan couldn’t be verified.")
@@ -159,9 +159,9 @@ struct WorkspaceSettings: View {
                 }
                 Divider()
                 HStack {
-                    Link("Recover or transfer a license", destination: SupportLinks.help)
+                    SettingsAction("Recover or transfer a license", destination: SupportLinks.help)
                     Spacer()
-                    Button("Deactivate this Mac…") { confirmRemoval = true }.buttonStyle(.plain).foregroundStyle(Color(hex: 0xA04438))
+                    Button("Deactivate this Mac…") { confirmRemoval = true }.buttonStyle(.plain).foregroundStyle(Color(hex: 0xA04438)).padding(.vertical, 8)
                 }.disabled(billingBusy)
                 .alert("Deactivate this Mac?", isPresented: $confirmRemoval) {
                     Button("Cancel", role: .cancel) {}
@@ -197,13 +197,24 @@ struct WorkspaceSettings: View {
     }
 
     private var privacySettings: some View {
-        SettingsPanel("Your data", "hand.raised") {
-            detailRow("Projects on this Mac", value: projects.count.formatted())
-            Text("Delete a project and its linked research from Recent projects. Contact the developer to request your data or remove other records. Never send your license key or card details.")
-                .foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
-            Link("Request or delete my data", destination: URL(string: "mailto:wirebuilds@icloud.com?subject=Outloud%20data%20request")!)
-            Divider()
-            Link("Privacy policy", destination: URL(string: "https://tryoutloud.xyz/privacy/")!)
+        Group {
+            SettingsSection("Projects") {
+                HStack(spacing: 14) {
+                    SettingsGlyph(name: "folder")
+                    Text("Projects on this Mac")
+                    Spacer()
+                    Text(projects.count.formatted()).monospacedDigit()
+                }
+                Text("To remove a project and its linked research, delete it from Recent projects.")
+                    .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+            }
+            SettingsSection("Personal data") {
+                SettingsLinkRow("Request or delete my data", symbol: "envelope", destination: URL(string: "mailto:wirebuilds@icloud.com?subject=Outloud%20data%20request")!)
+                Text("Leave your license key and payment details out of your email.")
+                    .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+                Divider()
+                SettingsLinkRow("Privacy policy", symbol: "hand.raised", destination: URL(string: "https://tryoutloud.xyz/privacy/")!)
+            }
         }
     }
 

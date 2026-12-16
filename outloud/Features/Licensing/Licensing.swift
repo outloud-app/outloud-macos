@@ -36,6 +36,17 @@ enum LicenseEnvironment {
     }()
     #endif
 
+    static var welcomeDemo: Bool {
+        #if DEBUG
+        return customerLab && ProcessInfo.processInfo.environment["OUTLOUD_WELCOME_DEMO"] == "1"
+        #else
+        return false
+        #endif
+    }
+    static var firstProjectKey: String { "outloud.firstProject." + mode + (welcomeDemo ? ".welcome" : "") }
+    static var previewPendingKey: String { welcomeDemo ? "outloud.welcome.pending" : "outloud.previewPending" }
+    static var previewDraftKey: String { welcomeDemo ? "outloud.welcome.draft" : "outloud.previewDraft" }
+
     static var mode: String {
         #if DEBUG
         if LicenseEnvironment.customerLab { return "test" }
@@ -83,7 +94,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
         return url
     }
     var deviceID: String {
-        var storageKey = "OutloudLicenseDeviceID"
+        var storageKey = LicenseEnvironment.welcomeDemo ? "OutloudLicenseDeviceID.welcome" : "OutloudLicenseDeviceID"
         #if DEBUG
         if ProcessInfo.processInfo.environment["OUTLOUD_QA_MODE"] == "1" { storageKey += ".qa" }
         #endif
@@ -202,6 +213,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
         guard !busy else { return }
         busy = true
         defer { busy = false; hasCompletedInitialCheck = true }
+        if LicenseEnvironment.welcomeDemo && !unlocked && !hasReservation { return }
         guard let token = LicenseKeychain.read() else { return }
         do {
             let reply = try await send("v1/licenses/check", body: ["device_token": token])

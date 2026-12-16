@@ -12,7 +12,7 @@ struct EarlyAccessRootView: View {
     @State private var license = LicenseController.shared
     @State private var key = ""
     @State private var draftStore: WorkspaceStore?
-    @AppStorage("outloud.previewDraft") private var draftID = ""
+    @AppStorage(LicenseEnvironment.previewDraftKey) private var draftID = ""
     @State private var previewStore: WorkspaceStore?
     @State private var keyFocused = false
     @State private var selectingPlan = false
@@ -30,7 +30,7 @@ struct EarlyAccessRootView: View {
     @State private var claiming = false
     @State private var claimError: String?
     @State private var launchStore = WorkspaceStore()
-    @State private var completedID = UserDefaults.standard.string(forKey: "outloud.firstProject." + LicenseEnvironment.mode) ?? ""
+    @State private var completedID = LicenseEnvironment.welcomeDemo ? "" : UserDefaults.standard.string(forKey: LicenseEnvironment.firstProjectKey) ?? ""
     private var first: Project? {
         launchStore.projects.first { $0.id.uuidString == completedID && $0.remoteResearchID == nil }
     }
@@ -102,7 +102,7 @@ struct EarlyAccessRootView: View {
             if let draftStore {
                 ProjectForm(store: draftStore, draftOnly: true, onDraft: { id in
                     completedID = id.uuidString
-                    UserDefaults.standard.set(completedID, forKey: "outloud.firstProject." + LicenseEnvironment.mode)
+                    UserDefaults.standard.set(completedID, forKey: LicenseEnvironment.firstProjectKey)
                     launchStore = draftStore
                     self.draftStore = nil
                     ProjectWindowMorph.prepareWorkspace()
@@ -192,7 +192,7 @@ struct EarlyAccessRootView: View {
         claimError = nil
         defer { claiming = false }
         if let first, unlockCost == 0, license.previewProof(for: first.id) != nil {
-            UserDefaults.standard.set(first.id.uuidString, forKey: "outloud.previewPending")
+            UserDefaults.standard.set(first.id.uuidString, forKey: LicenseEnvironment.previewPendingKey)
         }
         guard let first, unlockCost > 0, let proof = license.previewProof(for: first.id),
               let index = launchStore.projects.firstIndex(where: { $0.id == first.id }) else { return }
@@ -203,7 +203,7 @@ struct EarlyAccessRootView: View {
                 launchStore.projects[index].remoteResearchID = nil
                 throw ResearchError.response
             }
-            UserDefaults.standard.removeObject(forKey: "outloud.previewPending")
+            UserDefaults.standard.removeObject(forKey: LicenseEnvironment.previewPendingKey)
             license.clearPreview(for: first.id)
             opening = first.id
             reveal = true
@@ -308,8 +308,8 @@ struct EarlyAccessRootView: View {
 struct LockedResearchSheet: View {
     let store: WorkspaceStore
     let activated: Bool
-    @AppStorage("outloud.previewDraft") private var draftID = ""
-    @AppStorage("outloud.previewPending") private var pending = ""
+    @AppStorage(LicenseEnvironment.previewDraftKey) private var draftID = ""
+    @AppStorage(LicenseEnvironment.previewPendingKey) private var pending = ""
     @AppStorage("outloud.previewClaimCost") private var confirmed = 0
     @State private var proof = ""
     @State private var report: ResearchClient.LockedSummary?

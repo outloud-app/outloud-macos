@@ -4,7 +4,7 @@ import Lottie
 
 struct ProjectWelcomeView: View {
     @Bindable var store: WorkspaceStore
-    @AppStorage("outloud.previewPending") private var previewID = ""
+    @AppStorage(LicenseEnvironment.previewPendingKey) private var previewID = ""
     @State private var previewOpen = false
     @State private var deletingProject: Project?
     @State private var confirmingDeletion = false

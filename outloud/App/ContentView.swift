@@ -356,7 +356,7 @@ struct ContentView: View {
             }.buttonStyle(.plain).keyboardShortcut("k", modifiers: .command).help("Search this project")
             Spacer()
             WorkspaceToolbarButton(symbol: "questionmark.circle", label: "About & support", trailingTip: true) { showAppInformation.toggle() }
-                .popover(isPresented: $showAppInformation, arrowEdge: .top) { AppInformationView().padding(24).frame(width: 300) }
+                .popover(isPresented: $showAppInformation, arrowEdge: .top) { AppInformationView(compact: true).padding(22).frame(width: 338) }
         }.padding(.trailing, 20).frame(height: 52)
     }
 

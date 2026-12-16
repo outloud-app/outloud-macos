@@ -60,7 +60,7 @@ final class WorkspaceStore {
                 fileURL = directory.appendingPathComponent("workspace-v1.json")
                 #if DEBUG
                 if LicenseEnvironment.customerLab {
-                    fileURL = directory.appendingPathComponent("sandbox-workspace-v1.json")
+                    fileURL = directory.appendingPathComponent(LicenseEnvironment.welcomeDemo ? "welcome-workspace-v1.json" : "sandbox-workspace-v1.json")
                 }
                 #endif
             } catch { persistenceError = "Your workspace couldn't be opened: \(error.localizedDescription)" }

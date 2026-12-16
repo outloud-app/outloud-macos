@@ -431,8 +431,8 @@ struct ProjectForm: View {
                 metadataError = store.persistenceError
             } else if draftOnly {
                 if let id = store.selectedProjectID, let onDraft { onDraft(id); return }
-                if let id = store.selectedProjectID, (UserDefaults.standard.string(forKey: "outloud.previewPending") ?? "").isEmpty {
-                    UserDefaults.standard.set(id.uuidString, forKey: "outloud.previewDraft")
+                if let id = store.selectedProjectID, (UserDefaults.standard.string(forKey: LicenseEnvironment.previewPendingKey) ?? "").isEmpty {
+                    UserDefaults.standard.set(id.uuidString, forKey: LicenseEnvironment.previewDraftKey)
                 }
                 onClose?()
             }

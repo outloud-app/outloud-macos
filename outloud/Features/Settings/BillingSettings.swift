@@ -4,7 +4,7 @@ struct BillingSettings: View {
     let usage: ResearchClient.ResearchUsage?
     let reload: () async -> Void
     let manage: () -> Void
-    @AppStorage("outloud.pendingCreditOrder." + LicenseEnvironment.mode) private var pending = ""
+    @AppStorage("outloud.pendingCreditOrder." + LicenseEnvironment.mode + (LicenseEnvironment.welcomeDemo ? ".welcome" : "")) private var pending = ""
     @State private var selected: Int?
     @State private var busy = false
     @State private var accepted = false
@@ -48,6 +48,7 @@ struct BillingSettings: View {
             }.lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 70)
                 .background(active ? Palette.mint.opacity(0.09) : Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 13))
                 .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(active ? Palette.mint : Palette.border.opacity(0.5), lineWidth: active ? 1.5 : 1))
+                .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
             .disabled(value.map { !options.contains($0) } ?? (limit < 1000))
     }
@@ -73,46 +74,98 @@ struct BillingSettings: View {
                 ForEach(displayedPacks, id: \.self) { choice($0) }
                 choice(nil)
             }
-            if custom {
-                HStack(spacing: 16) {
-                    TextField("Number of credits", text: $input).textFieldStyle(.plain)
-                        .focused($editing).font(AppFont.ui(16, weight: .medium)).monospacedDigit()
-                        .padding(12).frame(width: 195).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 10))
-                        .onChange(of: input) { _, _ in accepted = false }
-                        .accessibilityLabel("Custom credit amount")
-                    Text("1,000–\(limit.formatted()) credits · 1p each").font(AppFont.ui(13))
-                        .foregroundStyle(!input.isEmpty && amount == nil ? Color.orange : Palette.secondary)
-                    Spacer()
-                    if let amount { Text(price(amount)).font(AppFont.ui(18, weight: .semibold)).monospacedDigit() }
-                }
-            }
             if options.isEmpty && limit == 0 {
                 Button("Check availability") { Task { await reload() } }.buttonStyle(AppButtonStyle())
-            } else if let usage, let amount {
-                SettingValue("Balance after purchase", (usage.available + amount).formatted() + " credits")
-                HStack(spacing: 12) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        Toggle("I agree to the credit purchase terms.", isOn: $accepted).toggleStyle(.checkbox)
-                        Button("Review terms & refunds") { termsVisible = true }
-                            .buttonStyle(.link).font(AppFont.ui(12)).foregroundStyle(Palette.mint).padding(.leading, 21)
-                            .popover(isPresented: $termsVisible) {
-                                VStack(alignment: .leading, spacing: 12) {
-                                    Text("Credit purchases").font(AppFont.ui(16, weight: .semibold))
-                                    Text("One payment, no automatic top-ups. Purchased credits roll over even while inactive. You need active access to spend them. Included credits are used first.")
-                                    Text("Sales are final, including unused credits. Credits cannot be transferred or exchanged for money. Your statutory rights are unaffected.")
-                                    Link("Refund policy", destination: URL(string: "https://tryoutloud.xyz/refunds/")!)
-                                }.font(AppFont.ui(13)).lineSpacing(3).frame(width: 320).fixedSize(horizontal: false, vertical: true).padding(20)
-                            }
-                    }
-                    Spacer()
-                    Button("Pay " + price(amount) + " with Stripe") { checkout(amount) }
-                        .buttonStyle(AppButtonStyle(primary: true)).disabled(!accepted || busy)
-                }
+            } else if let usage, custom || selected != nil {
+                summary(usage)
+            } else {
+                Text("One-time purchase · Credits roll over · Final sale where permitted by law")
+                    .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
             }
-            Text("One-time purchase · Credits roll over · Final sale where permitted by law")
-                .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
         }
         if !notice.isEmpty { Text(notice).foregroundStyle(Palette.mint) }
+    }
+
+    private var customEntry: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Number of credits").font(AppFont.ui(14, weight: .medium))
+            HStack(spacing: 12) {
+                Image(systemName: "circle.hexagongrid").foregroundStyle(Palette.mint)
+                TextField("Enter an amount", text: $input)
+                    .textFieldStyle(.plain).focused($editing)
+                    .font(AppFont.ui(19, weight: .medium)).monospacedDigit()
+                    .onChange(of: input) { _, _ in accepted = false }
+                    .accessibilityLabel("Number of credits")
+                Text("credits").foregroundStyle(Palette.secondary)
+            }.padding(.horizontal, 16).frame(minHeight: 52)
+                .background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 12))
+                .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(editing ? Palette.mint : Palette.border, lineWidth: editing ? 1.5 : 1))
+                .contentShape(Rectangle()).onTapGesture { editing = true }
+            HStack {
+                Text(input.isEmpty || amount != nil ? "1,000 to \(limit.formatted()) credits" : "Enter a whole number from 1,000 to \(limit.formatted()).")
+                    .foregroundStyle(!input.isEmpty && amount == nil ? Color(hex: 0xA04438) : Palette.secondary)
+                Spacer()
+                Text("1p per credit").foregroundStyle(Palette.secondary)
+            }.font(AppFont.ui(13))
+        }
+    }
+
+    private func summary(_ usage: ResearchClient.ResearchUsage) -> some View {
+        VStack(alignment: .leading, spacing: 22) {
+            if custom { customEntry }
+            HStack(spacing: 24) {
+                VStack(alignment: .leading, spacing: 7) {
+                    Text("Balance after purchase").foregroundStyle(Palette.secondary)
+                    Text(amount.map { (usage.available + $0).formatted() + " credits" } ?? "—")
+                        .font(AppFont.ui(18, weight: .semibold)).monospacedDigit()
+                }
+                Spacer()
+                VStack(alignment: .trailing, spacing: 7) {
+                    Text("One-time payment").foregroundStyle(Palette.secondary)
+                    Text(amount.map(price) ?? "—").font(AppFont.ui(18, weight: .semibold)).monospacedDigit()
+                }
+            }.font(AppFont.ui(13))
+            Divider()
+            HStack(spacing: 14) {
+                Toggle("I agree to the credit purchase terms.", isOn: $accepted)
+                    .toggleStyle(.checkbox).disabled(amount == nil)
+                Spacer()
+                Button { termsVisible = true } label: {
+                    Label("Review terms", systemImage: "doc.text")
+                }.buttonStyle(AppButtonStyle()).popover(isPresented: $termsVisible) { terms }
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    saleNote.fixedSize()
+                    Spacer()
+                    payButton
+                }
+                VStack(alignment: .leading, spacing: 16) { saleNote; payButton }
+            }
+        }.padding(.top, 10)
+    }
+
+    private var saleNote: some View {
+        Text("Credits roll over. Sales are final where permitted by law.")
+            .font(AppFont.ui(13)).foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private var payButton: some View {
+        Button {
+            if let amount { checkout(amount) }
+        } label: {
+            Text(amount.map { "Pay " + price($0) + " with Stripe" } ?? "Pay with Stripe")
+                .fixedSize().frame(minWidth: 160, minHeight: 21)
+        }.buttonStyle(AppButtonStyle(primary: true)).disabled(!accepted || busy || amount == nil)
+    }
+
+    private var terms: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Credit purchases").font(AppFont.ui(16, weight: .semibold))
+            Text("One payment, no automatic top-ups. Purchased credits roll over even while inactive. You need active access to spend them. Included credits are used first.")
+            Text("Sales are final, including unused credits. Credits cannot be transferred or exchanged for money. Your statutory rights are unaffected.")
+            SettingsAction("Refund policy", destination: URL(string: "https://tryoutloud.xyz/refunds/")!)
+        }.font(AppFont.ui(13)).lineSpacing(3).frame(width: 320).fixedSize(horizontal: false, vertical: true).padding(22)
     }
 
     private func payment(_ item: LicenseController.History.Payment) -> some View {
@@ -175,7 +228,7 @@ struct BillingSettings: View {
                 selected = 1000
             } else if ProcessInfo.processInfo.environment["OUTLOUD_CAPTURE_PACK"] == "custom" {
                 custom = true
-                input = "12500"
+                input = "100000"
             }
             #endif
             await loadHistory()

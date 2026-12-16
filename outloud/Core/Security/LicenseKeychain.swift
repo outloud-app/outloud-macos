@@ -5,6 +5,7 @@ import LocalAuthentication
 enum LicenseKeychain {
     static var service: String {
         #if DEBUG
+        if LicenseEnvironment.welcomeDemo { return "com.wirebuilds.outloud.license.welcome.test" }
         if ProcessInfo.processInfo.environment["OUTLOUD_QA_MODE"] == "1" { return "com.wirebuilds.outloud.license.qa." + LicenseEnvironment.mode }
         #endif
         return "com.wirebuilds.outloud.license." + LicenseEnvironment.mode

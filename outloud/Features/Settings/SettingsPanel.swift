@@ -83,3 +83,41 @@ struct SettingsGlyph: View {
             .accessibilityHidden(true)
     }
 }
+
+struct SettingsAction: View {
+    let title: String
+    let destination: URL
+    init(_ title: String, destination: URL) {
+        self.title = title
+        self.destination = destination
+    }
+    var body: some View {
+        Link(destination: destination) {
+            HStack(spacing: 8) {
+                Text(title)
+                Image(systemName: destination.scheme == "mailto" ? "envelope" : "arrow.up.right")
+            }.contentShape(Rectangle())
+        }.buttonStyle(AppButtonStyle())
+    }
+}
+
+struct SettingsLinkRow: View {
+    let title, symbol: String
+    let destination: URL
+    init(_ title: String, symbol: String, destination: URL) {
+        self.title = title
+        self.symbol = symbol
+        self.destination = destination
+    }
+    var body: some View {
+        Link(destination: destination) {
+            HStack(spacing: 14) {
+                SettingsGlyph(name: symbol)
+                Text(title).font(AppFont.ui(14, weight: .medium))
+                Spacer()
+                Image(systemName: "arrow.up.right").foregroundStyle(Palette.mint)
+                    .frame(width: 29, height: 29).background(Palette.conversationPaper, in: Circle())
+            }.frame(maxWidth: .infinity, minHeight: 40).contentShape(Rectangle())
+        }.buttonStyle(.plain)
+    }
+}
