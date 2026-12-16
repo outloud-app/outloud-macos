@@ -15,8 +15,6 @@ struct WorkspaceSettings: View {
     @State private var billingBusy = false
     @State private var billingError: String?
     @State private var confirmRemoval = false
-    @State private var pack: Int?
-    @State private var operation = UUID()
     @State private var retry = 0
 
     var body: some View {
@@ -55,7 +53,7 @@ struct WorkspaceSettings: View {
                             }
                         }
                     case .billing:
-                        BillingSettings(usage: usage, reload: reload, manage: { openBilling(nil) })
+                        BillingSettings(usage: usage, reload: reload, manage: openBilling, managing: billingBusy)
                         billingStatus
                     case .license: planSettings
                     case .privacy: privacySettings
@@ -85,44 +83,86 @@ struct WorkspaceSettings: View {
         catch { if !Task.isCancelled { usage = nil; usageUnavailable = true } }
     }
 
+    private func feedback(_ title: String, _ caption: String, _ icon: String, _ binding: Binding<Bool>) -> some View {
+        HStack(spacing: 14) {
+            SettingsGlyph(name: icon)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(title).font(AppFont.ui(14, weight: .medium))
+                Text(caption).font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+            }
+            Spacer()
+            Toggle(title, isOn: binding).labelsHidden().toggleStyle(.switch).tint(Palette.mint)
+        }.padding(.vertical, 4)
+    }
+
+    private func shortcut(_ title: String, _ keys: [String]) -> some View {
+        HStack {
+            Text(title)
+            Spacer()
+            ForEach(keys, id: \.self) { key in
+                Text(key).font(.system(size: 13, weight: .medium)).frame(minWidth: 26, minHeight: 25)
+                    .background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 6))
+                    .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Palette.border.opacity(0.65)))
+            }
+        }
+    }
+
     private var generalSettings: some View {
         Group {
-            SettingsPanel("Sound & feedback", "waveform") {
-                Toggle("Project opening sound", isOn: $setupSound)
+            SettingsSection("Sound & feedback") {
+                feedback("Project opening sound", "Play a sound when you open a project.", "speaker.wave.2", $setupSound)
                 Divider()
-                Toggle("Trackpad feedback", isOn: $setupHaptics)
-            }.toggleStyle(.switch)
-            SettingsPanel("Keyboard shortcuts", "command") {
-                SettingValue("Open settings", "⌘ ,")
-                SettingValue("Toggle sidebar", "⌘ B")
-                SettingValue("Go back", "⌘ [")
-                SettingValue("Refresh research", "⌘ R")
-                SettingValue("New project", "⇧ ⌘ N")
+                feedback("Trackpad haptics", "Feel a tap when you make a selection.", "hand.tap", $setupHaptics)
+            }
+            SettingsSection("Keyboard shortcuts") {
+                shortcut("Open settings", ["⌘", ","])
+                shortcut("Toggle sidebar", ["⌘", "B"])
+                shortcut("Go back", ["⌘", "["])
+                shortcut("Refresh research", ["⌘", "R"])
+                shortcut("New project", ["⇧", "⌘", "N"])
             }
         }
     }
 
     private var planSettings: some View {
-        SettingsPanel("Access on this Mac", "key") {
+        VStack(alignment: .leading, spacing: 24) {
             if let usage {
-                detailRow("Activation", value: LicenseController.shared.unlocked ? "Active" : "Unlicensed")
-                if let date = parsedDate(usage.access_starts_at) { detailRow("Access began", value: date.formatted(date: .abbreviated, time: .omitted)) }
-                detailRow("Plan", value: usage.plan ?? "Unavailable")
-                if let count = usage.saved_projects {
-                    detailRow("Saved projects", value: String(count) + " of " + (usage.project_limit.map(String.init) ?? "unlimited"))
+                HStack(spacing: 16) {
+                    Image("OutloudMascot").resizable().scaledToFill().frame(width: 54, height: 54)
+                        .clipShape(RoundedRectangle(cornerRadius: 14))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(usage.plan ?? "Outloud").font(AppFont.ui(19, weight: .semibold))
+                        Text(usage.renewal == "none" ? "No automatic renewal" : "Monthly subscription").foregroundStyle(Palette.secondary)
+                    }
+                    Spacer()
+                    Button("Open Billing") { section = .billing }.buttonStyle(AppButtonStyle())
+                }.padding(19).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 16))
+                SettingsSection("Plan details") {
+                    if let amount = usage.allowance { SettingValue("Monthly credits", amount.formatted()) }
+                    if let count = usage.saved_projects {
+                        SettingValue("Saved projects", String(count) + " of " + (usage.project_limit.map(String.init) ?? "unlimited"))
+                    }
+                    if let date = parsedDate(usage.access_starts_at) { SettingValue("Access began", date.formatted(date: .long, time: .omitted)) }
+                    if let date = parsedDate(usage.access_ends_at) { SettingValue("Paid through", date.formatted(date: .long, time: .omitted)) }
+                    Link("View plans", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
                 }
-                if let amount = usage.allowance { detailRow("Shared monthly credits", value: amount.formatted()) }
-                if let date = parsedDate(usage.access_ends_at) { detailRow("Paid through", value: date.formatted(date: .abbreviated, time: .omitted)) }
-                if let renewal = usage.renewal { detailRow("Renewal", value: renewal == "none" ? "No automatic renewal" : "Monthly") }
             } else if usageUnavailable {
                 Text("Your plan couldn’t be verified.")
                 Button("Try again") { retry += 1 }.buttonStyle(AppButtonStyle())
-            } else { ProgressView("Checking your plan") }
-            Divider()
-            Link("View plans", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
-            Button("Open Billing") { section = .billing }.buttonStyle(AppButtonStyle())
-            Link("Recover a key or move to another Mac", destination: SupportLinks.help)
-            Button("Deactivate this Mac…") { confirmRemoval = true }.buttonStyle(.link)
+            } else { ProgressView().controlSize(.small) }
+            SettingsSection("Activation") {
+                HStack(spacing: 12) {
+                    SettingsGlyph(name: "laptopcomputer")
+                    Text("This Mac")
+                    Spacer()
+                    Text(LicenseController.shared.unlocked ? "Active" : "Unlicensed").foregroundStyle(Palette.mint)
+                }
+                Divider()
+                HStack {
+                    Link("Recover or transfer a license", destination: SupportLinks.help)
+                    Spacer()
+                    Button("Deactivate this Mac…") { confirmRemoval = true }.buttonStyle(.plain).foregroundStyle(Color(hex: 0xA04438))
+                }.disabled(billingBusy)
                 .alert("Deactivate this Mac?", isPresented: $confirmRemoval) {
                     Button("Cancel", role: .cancel) {}
                     Button("Deactivate", role: .destructive) {
@@ -134,26 +174,25 @@ struct WorkspaceSettings: View {
                         }
                     }
                 } message: { Text("Your local projects stay on this Mac. Keep your key to activate again.") }
+            }
             billingStatus
         }
     }
 
-    private func openBilling(_ amount: Int?) {
+    private func openBilling() {
         guard !billingBusy else { return }
         billingBusy = true
         billingError = nil
         Task {
             defer { billingBusy = false }
             do {
-                let url = try await LicenseController.shared.billingURL(pack: amount, operation: operation)
-                if NSWorkspace.shared.open(url) { operation = UUID() }
-                else { billingError = "Couldn’t open your browser. Please try again." }
+                let url = try await LicenseController.shared.billingURL()
+                if !NSWorkspace.shared.open(url) { billingError = "Couldn’t open your browser. Please try again." }
             } catch { billingError = "Billing is unavailable. Please try again or contact support." }
         }
     }
 
     @ViewBuilder private var billingStatus: some View {
-        if billingBusy { ProgressView("Contacting billing…") }
         if let billingError { Text(billingError).foregroundStyle(.orange) }
     }
 
@@ -170,25 +209,27 @@ struct WorkspaceSettings: View {
 
     @ViewBuilder private var researchSettings: some View {
         SchedulePicker(store: store)
-        SettingsPanel("Research model", "sparkles") {
+        SettingsSection("Research model") {
             if let registry {
-                detailRow("Current model", value: displayModel(modelID.isEmpty ? registry.default_model : modelID))
-                Divider()
-                Picker("Model for future research", selection: $modelID) {
-                    Text("Automatic · " + displayModel(registry.default_model)).tag("")
-                    ForEach(registry.models) { option in
-                        Text(option.free ? option.label + " · Free" : option.label).tag(option.id)
-                    }
-                    if !modelID.isEmpty && !registry.models.contains(where: { $0.id == modelID }) {
-                        Text("Previous model is unavailable").tag(modelID)
-                    }
+                HStack {
+                    Text("Model")
+                    Spacer()
+                    Picker("Model", selection: $modelID) {
+                        Text("Automatic · " + displayModel(registry.default_model)).tag("")
+                        ForEach(registry.models) { option in
+                            Text(option.free ? option.label + " · Free" : option.label).tag(option.id)
+                        }
+                        if !modelID.isEmpty && !registry.models.contains(where: { $0.id == modelID }) {
+                            Text("Previous model is unavailable").tag(modelID)
+                        }
+                    }.labelsHidden().frame(maxWidth: 290)
                 }
             } else if modelUnavailable {
                 Button("Retry loading models") { retry += 1 }.buttonStyle(AppButtonStyle())
             } else {
                 ProgressView("Loading available models").controlSize(.small)
             }
-            Text("A model change applies to the next research session.")
+            Text("Applies to your next research run.")
                 .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
         }
     }

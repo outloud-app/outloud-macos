@@ -7,10 +7,23 @@ struct SchedulePicker: View {
     @State private var syncing = false
     private var project: Project? { store.projects.first { $0.id == selected } ?? store.project ?? store.projects.first }
     var body: some View {
-        SettingsPanel("Project schedules", "calendar") {
+        SettingsSection("Project schedule") {
             if let project {
-                Picker("Project", selection: Binding(get: { project.id }, set: { selected = $0; error = nil })) {
-                    ForEach(store.projects) { item in Text(item.name).tag(item.id) }
+                HStack(spacing: 12) {
+                    ProjectIdentityIcon(project: project, size: 38)
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(project.name).font(AppFont.ui(16, weight: .medium)).lineLimit(1)
+                        Text(project.productPlatform == "Mac" ? "macOS" : project.productPlatform ?? "Project")
+                            .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+                    }
+                    Spacer()
+                    if store.projects.count > 1 {
+                        Menu("Switch project") {
+                            ForEach(store.projects) { item in
+                                Button(item.name) { selected = item.id; error = nil }
+                            }
+                        }.fixedSize()
+                    }
                 }
                 if let id = project.remoteResearchID {
                     ProjectResearchControls(store: store, id: id, settings: true).id(id)

@@ -14,81 +14,155 @@ struct BillingSettings: View {
     private var license: LicenseController { LicenseController.shared }
     private var options: [Int] { usage?.packs ?? [] }
     private var displayedPacks: [Int] { options.isEmpty ? [1000, 2000, 5000, 10000] : options }
-    private func price(_ amount: Int) -> String { String(format: "£%d.%02d", amount / 100, amount % 100) }
+    let managing: Bool
+    @State private var termsVisible = false
+    @State private var custom = false
+    @State private var input = ""
+    @FocusState private var editing: Bool
+    private var limit: Int { min(usage?.custom_limit ?? 0, 100_000) }
+    private var amount: Int? {
+        if !custom { return selected.flatMap { options.contains($0) ? $0 : nil } }
+        guard input.count <= 6, input.utf8.allSatisfy({ (48...57).contains($0) }),
+              let n = Int(input), n >= 1000, n <= limit else { return nil }
+        return n
+    }
+    private func price(_ value: Int) -> String {
+        (Decimal(value) / 100).formatted(.currency(code: "GBP").locale(Locale(identifier: "en_GB")))
+    }
     private var order: UUID? { UUID(uuidString: String(pending.prefix(36))) }
     private var pack: Int? { Int(pending.dropFirst(37)) }
 
-    var body: some View {
-        VStack(spacing: 18) {
-            SettingsPanel("Buy research credits", "plus.circle") {
-                if let usage, usage.included != nil {
-                    SettingValue("Available now", usage.available.formatted() + " credits")
-                }
-                if let pack, order != nil {
-                    Text("Awaiting confirmation · \(pack.formatted()) credits for \(price(pack))")
-                    HStack {
-                        Button("Resume checkout") { checkout(pack) }.buttonStyle(AppButtonStyle(primary: true))
-                        Button("Check payment") { Task { await check() } }
-                        Button("Cancel checkout") { Task { await check(cancel: true) } }
-                    }.disabled(busy)
-                } else {
-                    HStack(spacing: 10) {
-                        ForEach(displayedPacks, id: \.self) { amount in
-                            Button {
-                                selected = amount
-                                accepted = false
-                            } label: {
-                                VStack(spacing: 6) {
-                                    Text(price(amount)).font(AppFont.ui(18, weight: .semibold))
-                                    Text(amount.formatted() + " credits").font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
-                                }.frame(maxWidth: .infinity).padding(.vertical, 15)
-                                    .background(selected == amount ? Palette.mint.opacity(0.09) : Palette.background, in: RoundedRectangle(cornerRadius: 12))
-                                    .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected == amount ? Palette.mint : Palette.border))
-                            }.buttonStyle(.plain).disabled(!options.contains(amount)).accessibilityAddTraits(selected == amount ? .isSelected : [])
-                        }
-                    }
-                    if options.isEmpty {
-                        Text(usage == nil ? "Connect to Outloud to verify your balance and purchase credits." : "Credit purchases are unavailable for this account.")
-                            .foregroundStyle(Palette.secondary)
-                        Button("Check availability") { Task { await reload() } }.buttonStyle(AppButtonStyle())
-                    } else if let usage, let selected, options.contains(selected) {
-                        SettingValue("Balance after purchase", (usage.available + selected).formatted() + " credits")
-                        Text("One payment. No automatic top-ups. Purchased credits roll over and need active access to use. Included credits expire at reset and are used first.")
-                            .foregroundStyle(Palette.secondary)
-                        Toggle("I agree that credit purchases are final, including unused or partially used credits, except where law requires a refund. Credits cannot be transferred or exchanged for money.", isOn: $accepted)
-                            .toggleStyle(.checkbox).fixedSize(horizontal: false, vertical: true)
-                        HStack {
-                            Link("Refund policy", destination: URL(string: "https://tryoutloud.xyz/refunds/")!)
-                            Spacer()
-                            Button("Pay " + price(selected) + " with Stripe") { checkout(selected) }
-                                .buttonStyle(AppButtonStyle(primary: true)).disabled(!accepted || busy)
-                        }
-                    } else {
-                        Text("Choose a pack for a one-time payment. No automatic top-ups.").foregroundStyle(Palette.secondary)
-                    }
-                }
-                if !notice.isEmpty { Text(notice).foregroundStyle(Palette.mint) }
+    private func choice(_ value: Int?) -> some View {
+        let active = value == nil ? custom : !custom && value == selected
+        return Button {
+            accepted = false
+            selected = value
+            custom = value == nil
+            editing = custom
+            notice = ""
+        } label: {
+            VStack(spacing: 6) {
+                Text(value.map(price) ?? "Custom").font(AppFont.ui(16, weight: .semibold))
+                Text(value.map { $0.formatted() + " credits" } ?? "Enter credits")
+                    .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+            }.lineLimit(1).minimumScaleFactor(0.85).frame(maxWidth: .infinity, minHeight: 70)
+                .background(active ? Palette.mint.opacity(0.09) : Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 13))
+                .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(active ? Palette.mint : Palette.border.opacity(0.5), lineWidth: active ? 1.5 : 1))
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            .disabled(value.map { !options.contains($0) } ?? (limit < 1000))
+    }
+
+    @ViewBuilder private var purchase: some View {
+        HStack {
+            Text("Buy credits").font(AppFont.ui(18, weight: .semibold))
+            Spacer()
+            if let usage, usage.included != nil {
+                Label(usage.available.formatted() + " available", systemImage: "circle.hexagongrid")
+                    .font(AppFont.ui(13, weight: .medium)).foregroundStyle(Palette.mint)
             }
-            SettingsPanel("Payment methods & renewal", "creditcard") {
-                SettingValue("Renewal", usage?.renewal == "monthly" ? "Monthly" : usage?.renewal == "none" ? "No automatic renewal" : "Check your plan")
-                Text("In Stripe you can update payment details, review invoices, pay outstanding balances or cancel future renewal. Access continues through the paid period.").foregroundStyle(Palette.secondary)
-                if usage?.portal == true { Button("Manage in Stripe", action: manage).buttonStyle(AppButtonStyle()) }
-                else { Link("Contact billing support", destination: SupportLinks.help) }
+        }
+        if let pack, order != nil {
+            Text("Pending · \(pack.formatted()) credits for \(price(pack))")
+            HStack {
+                Button("Resume checkout") { checkout(pack) }.buttonStyle(AppButtonStyle(primary: true))
+                Button("Check payment") { Task { await check() } }
+                Button("Cancel checkout") { Task { await check(cancel: true) } }
+            }.disabled(busy)
+        } else {
+            HStack(spacing: 9) {
+                ForEach(displayedPacks, id: \.self) { choice($0) }
+                choice(nil)
             }
-            SettingsPanel("Payments & credit purchases", "doc.text") {
-                if let history {
-                    if history.entries.isEmpty { Text("No one-time payments found. Subscription invoices are in Stripe.") }
-                    ForEach(Array(history.entries.enumerated()), id: \.offset) { _, item in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(item.title == "Credit purchase" ? item.pence.formatted() + " credits" : item.title)
-                                Text(Date(timeIntervalSince1970: Double(item.date)).formatted() + " · " + item.status.capitalized)
-                                    .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+            if custom {
+                HStack(spacing: 16) {
+                    TextField("Number of credits", text: $input).textFieldStyle(.plain)
+                        .focused($editing).font(AppFont.ui(16, weight: .medium)).monospacedDigit()
+                        .padding(12).frame(width: 195).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 10))
+                        .onChange(of: input) { _, _ in accepted = false }
+                        .accessibilityLabel("Custom credit amount")
+                    Text("1,000–\(limit.formatted()) credits · 1p each").font(AppFont.ui(13))
+                        .foregroundStyle(!input.isEmpty && amount == nil ? Color.orange : Palette.secondary)
+                    Spacer()
+                    if let amount { Text(price(amount)).font(AppFont.ui(18, weight: .semibold)).monospacedDigit() }
+                }
+            }
+            if options.isEmpty && limit == 0 {
+                Button("Check availability") { Task { await reload() } }.buttonStyle(AppButtonStyle())
+            } else if let usage, let amount {
+                SettingValue("Balance after purchase", (usage.available + amount).formatted() + " credits")
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 5) {
+                        Toggle("I agree to the credit purchase terms.", isOn: $accepted).toggleStyle(.checkbox)
+                        Button("Review terms & refunds") { termsVisible = true }
+                            .buttonStyle(.link).font(AppFont.ui(12)).foregroundStyle(Palette.mint).padding(.leading, 21)
+                            .popover(isPresented: $termsVisible) {
+                                VStack(alignment: .leading, spacing: 12) {
+                                    Text("Credit purchases").font(AppFont.ui(16, weight: .semibold))
+                                    Text("One payment, no automatic top-ups. Purchased credits roll over even while inactive. You need active access to spend them. Included credits are used first.")
+                                    Text("Sales are final, including unused credits. Credits cannot be transferred or exchanged for money. Your statutory rights are unaffected.")
+                                    Link("Refund policy", destination: URL(string: "https://tryoutloud.xyz/refunds/")!)
+                                }.font(AppFont.ui(13)).lineSpacing(3).frame(width: 320).fixedSize(horizontal: false, vertical: true).padding(20)
                             }
-                            Spacer()
-                            Text(price(item.pence))
-                            if let url = item.receipt, url.scheme == "https", url.host == "pay.stripe.com" { Link("Receipt", destination: url) }
-                        }
+                    }
+                    Spacer()
+                    Button("Pay " + price(amount) + " with Stripe") { checkout(amount) }
+                        .buttonStyle(AppButtonStyle(primary: true)).disabled(!accepted || busy)
+                }
+            }
+            Text("One-time purchase · Credits roll over · Final sale where permitted by law")
+                .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+        }
+        if !notice.isEmpty { Text(notice).foregroundStyle(Palette.mint) }
+    }
+
+    private func payment(_ item: LicenseController.History.Payment) -> some View {
+        let credit = item.title == "Credit purchase"
+        let success = item.status == "succeeded"
+        let accent = success ? Color(hex: 0x25745A) : Color(hex: 0xA45929)
+        return HStack(spacing: 14) {
+            SettingsGlyph(name: credit ? "circle.hexagongrid.fill" : "key.fill", tint: credit ? Palette.mint : Color(hex: 0x99652B))
+            VStack(alignment: .leading, spacing: 5) {
+                Text(credit ? item.pence.formatted() + " credits" : item.title).font(AppFont.ui(14, weight: .medium))
+                Text(Date(timeIntervalSince1970: Double(item.date)).formatted(date: .abbreviated, time: .shortened))
+                    .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
+            }
+            Spacer()
+            Text(success ? "Paid" : item.status.capitalized).font(AppFont.ui(12, weight: .medium))
+                .foregroundStyle(accent).padding(.horizontal, 10).padding(.vertical, 5).background(accent.opacity(0.1), in: Capsule())
+            Text(price(item.pence)).monospacedDigit().frame(minWidth: 82, alignment: .trailing)
+            if let url = item.receipt, url.scheme == "https", url.host == "pay.stripe.com" {
+                Link(destination: url) {
+                    Label("Receipt", systemImage: "arrow.up.right").font(AppFont.ui(13, weight: .medium))
+                }.foregroundStyle(Palette.mint).frame(width: 85, alignment: .trailing)
+            }
+        }.padding(.vertical, 4)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 26) {
+            VStack(alignment: .leading, spacing: 16) { purchase }
+            SettingsSection("Payment methods & renewal") {
+                HStack {
+                    SettingsGlyph(name: "creditcard")
+                    Text(usage?.renewal == "monthly" ? "Monthly subscription" : usage?.renewal == "none" ? "No automatic renewal" : "Payment details")
+                    Spacer()
+                    if usage?.portal == true {
+                        Button(action: manage) {
+                            HStack(spacing: 8) {
+                                if managing { ProgressView().controlSize(.mini) }
+                                else { Image(systemName: "arrow.up.right") }
+                                Text("Manage in Stripe")
+                            }
+                        }.buttonStyle(AppButtonStyle()).disabled(managing)
+                    } else { Link("Billing support", destination: SupportLinks.help) }
+                }
+            }
+            SettingsSection("Payment history") {
+                if let history {
+                    if history.entries.isEmpty { Text("No payments yet.").foregroundStyle(Palette.secondary) }
+                    ForEach(Array(history.entries.enumerated()), id: \.offset) { index, item in
+                        if index > 0 { Divider() }
+                        payment(item)
                     }
                 } else if unavailable {
                     Button("Retry payment history") { Task { await loadHistory() } }
@@ -99,6 +173,9 @@ struct BillingSettings: View {
             if ProcessInfo.processInfo.environment["OUTLOUD_SETTINGS_CAPTURE"] == "Billing",
                ProcessInfo.processInfo.environment["OUTLOUD_CAPTURE_PACK"] == "1000" {
                 selected = 1000
+            } else if ProcessInfo.processInfo.environment["OUTLOUD_CAPTURE_PACK"] == "custom" {
+                custom = true
+                input = "12500"
             }
             #endif
             await loadHistory()
@@ -115,7 +192,7 @@ struct BillingSettings: View {
     }
 
     private func checkout(_ amount: Int) {
-        guard !busy, order != nil || (accepted && options.contains(amount)) else { return }
+        guard !busy, (order != nil && amount == pack) || (accepted && amount == self.amount) else { return }
         let operation = order ?? UUID()
         pending = operation.uuidString + "/" + String(amount)
         busy = true
@@ -139,6 +216,8 @@ struct BillingSettings: View {
             notice = result.state == "paid" ? "Payment verified. Credits added." : result.state == "reversed" ? "Payment reversed." : "Checkout closed. No credits added."
             await reload()
             await loadHistory()
+            custom = false
+            input = ""
             pending = ""
             selected = nil
             accepted = false

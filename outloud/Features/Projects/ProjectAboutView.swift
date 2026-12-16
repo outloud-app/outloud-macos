@@ -46,7 +46,7 @@ struct ProjectAboutView: View {
                 HStack(alignment: .center) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("About").font(AppFont.ui(28, weight: .semibold)).tracking(-0.7)
-                        Text("The details behind your project.").font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+                        Text(section == "Research" ? "Choose what to track and when to refresh." : "The details behind your project.").font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
                     }
                     Spacer()
                     Button(saved ? "Saved" : "Save changes", action: save).buttonStyle(AppButtonStyle(primary: true)).disabled(!hasChanges || !valid || readingLink)
@@ -71,7 +71,7 @@ struct ProjectAboutView: View {
                         Button { confirmingIconRemoval = true } label: { Image(systemName: "trash") }
                             .buttonStyle(.plain).foregroundStyle(Palette.secondary).help("Remove project icon")
                     }
-                }.padding(.vertical, 4)
+                }.padding(.vertical, 9)
                 HStack(spacing: 3) {
                     ForEach(["Overview", "Research", "Appearance"], id: \.self) { tab in
                         Button { section = tab } label: {
@@ -91,7 +91,7 @@ struct ProjectAboutView: View {
                     Text(validationIssue)
                         .font(AppFont.ui(11)).foregroundStyle(Palette.secondary).lineSpacing(3)
                 }
-            }.padding(30).frame(maxWidth: 900).frame(maxWidth: .infinity)
+            }.padding(38).frame(maxWidth: 830).frame(maxWidth: .infinity)
         }.fileImporter(isPresented: $importingIcon, allowedContentTypes: [.item]) { result in
             do {
                 let url = try result.get()
@@ -212,7 +212,7 @@ struct ProjectAboutView: View {
         VStack(alignment: .leading, spacing: 22) {
             VStack(alignment: .leading, spacing: 9) {
                 HStack {
-                    Text("Research keywords").font(AppFont.ui(12, weight: .medium)).foregroundStyle(Palette.secondary)
+                    Text("Research keywords").font(AppFont.ui(15, weight: .medium))
                     Spacer()
                     Text("\(keywords.count)/100").font(AppFont.ui(11)).foregroundStyle(keywords.count > 100 ? .red : Palette.muted)
                 }
@@ -246,7 +246,7 @@ struct ProjectAboutView: View {
     }
     private func field(_ label: String, text: Binding<String>, placeholder: String, multiline: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 9) {
-            Text(label).font(AppFont.ui(12, weight: .medium)).foregroundStyle(Palette.secondary)
+            Text(label).font(AppFont.ui(14, weight: .medium))
             TextField(placeholder, text: text, axis: multiline ? .vertical : .horizontal)
                 .lineLimit(multiline ? 3...6 : 1...1).textFieldStyle(.plain).font(AppFont.ui(14)).padding(13)
                 .background(fieldFill.opacity(0.65), in: RoundedRectangle(cornerRadius: 11))

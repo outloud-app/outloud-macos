@@ -213,6 +213,7 @@ struct ResearchClient {
         let renewal: String?
         let portal: Bool?
         let packs: [Int]?
+        let custom_limit: Int?
         let activity: [Activity]?
         struct Activity: Decodable {
             let project, lane: String

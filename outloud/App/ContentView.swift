@@ -69,6 +69,11 @@ struct ContentView: View {
             else if page.hasSuffix("conversations") { workspace.page = .conversations }
             else { workspace.page = .discover }
         }
+        if ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_REAL_DATA"] == "1", page == "project-research" {
+            workspace.area = .workspace
+            workspace.aboutSection = "Research"
+            workspace.showProjectBrief = true
+        }
         if let name = ProcessInfo.processInfo.environment["OUTLOUD_SETTINGS_CAPTURE"],
            let option = WorkspaceSettingsSection(rawValue: name) { workspace.openSettings(option) }
         _store = State(initialValue: workspace)

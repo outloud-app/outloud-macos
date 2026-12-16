@@ -56,3 +56,30 @@ extension ResearchClient.ResearchUsage {
         return Date(timeIntervalSince1970: Double(reset)).formatted(date: .abbreviated, time: .shortened)
     }
 }
+
+struct SettingsSection<Content: View>: View {
+    let title: String
+    @ViewBuilder let content: () -> Content
+    init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(title).font(AppFont.ui(16, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Divider()
+            content()
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 12)
+    }
+}
+
+struct SettingsGlyph: View {
+    let name: String
+    var tint: Color = Palette.mint
+    var body: some View {
+        Image(systemName: name).font(.system(size: 16, weight: .medium))
+            .foregroundStyle(tint).frame(width: 36, height: 36)
+            .background(tint.opacity(0.1), in: RoundedRectangle(cornerRadius: 11))
+            .accessibilityHidden(true)
+    }
+}

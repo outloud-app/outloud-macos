@@ -28,9 +28,13 @@ struct ProjectResearchControls: View {
         VStack(alignment: .leading, spacing: 19) {
             Divider()
             HStack {
-                Text("Refresh").font(AppFont.ui(16, weight: .semibold))
+                Text("Automatic research").font(AppFont.ui(16, weight: .semibold))
+                if paused && mode != "Manual" {
+                    Text("Paused").font(AppFont.ui(12, weight: .medium)).foregroundStyle(Palette.mint)
+                        .padding(.horizontal, 9).padding(.vertical, 4).background(Palette.mint.opacity(0.09), in: Capsule())
+                }
                 Spacer()
-                Button("Usage") { store.openSettings(.usage) }.buttonStyle(.link)
+                Button("View usage") { store.openSettings(.usage) }.buttonStyle(.link)
             }
             if current == nil || current?.active == false {
                 scheduleOptions.disabled(true)
@@ -58,7 +62,7 @@ struct ProjectResearchControls: View {
                         Spacer()
                         Button("Save schedule") { confirming = true }.buttonStyle(AppButtonStyle(primary: true))
                             .disabled((!current.enabled && !intervals.isEmpty) || (mode != "Manual" && intervals.isEmpty))
-                    }.padding(.vertical, 6)
+                    }.padding(18).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 14))
                     if forecast.until_reset > current.included || forecast.month > current.allowance {
                         Label("These schedules may exceed your included credits.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
@@ -82,15 +86,8 @@ struct ProjectResearchControls: View {
                     scheduleOptions.disabled(true)
                     Text("Automatic research is unavailable. You can still refresh manually.").foregroundStyle(Palette.secondary)
                 }
-                if !settings { HStack {
-                    ForEach(lanes, id: \.self) { lane in
-                        Button(label(lane) + " · " + String(cost(lane))) {
-                            store.requestedSection = lane
-                            store.confirmResearch = true
-                        }.buttonStyle(AppButtonStyle()).help("Refresh " + label(lane))
-                    }
-                }
-            } }
+                if !settings { manualRefresh }
+            }
             if busy { ProgressView().controlSize(.small) }
             if let message {
                 Text(message).foregroundStyle(Palette.secondary)
@@ -117,13 +114,45 @@ struct ProjectResearchControls: View {
             }
     }
 
+    private var manualRefresh: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            Divider()
+            Text("Refresh a section").font(AppFont.ui(15, weight: .semibold))
+            HStack(spacing: 10) {
+                ForEach(lanes, id: \.self) { lane in
+                    Button {
+                        store.requestedSection = lane
+                        store.confirmResearch = true
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(label(lane)).font(AppFont.ui(14, weight: .medium))
+                                Text("\(cost(lane)) credits").foregroundStyle(Palette.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.clockwise").foregroundStyle(Palette.mint)
+                        }.padding(14).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 13))
+                    }.buttonStyle(.plain).help("Refresh " + label(lane))
+                }
+            }
+        }
+    }
+
     @ViewBuilder private var scheduleOptions: some View {
-        Picker("Refresh", selection: $mode) {
-            ForEach(["Manual", "Together", "Individually"], id: \.self) { Text($0) }
-        }.pickerStyle(.segmented).labelsHidden()
+        HStack(spacing: 5) {
+            ForEach(["Manual", "Together", "Individually"], id: \.self) { option in
+                Button { mode = option } label: {
+                    Label(option, systemImage: option == "Manual" ? "hand.tap" : option == "Together" ? "square.stack" : "slider.horizontal.3")
+                        .font(AppFont.ui(13, weight: .medium)).frame(maxWidth: .infinity, minHeight: 36)
+                        .foregroundStyle(mode == option ? Palette.background : Palette.secondary)
+                        .background(mode == option ? Palette.text : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+                }.buttonStyle(.plain).accessibilityAddTraits(mode == option ? .isSelected : [])
+            }
+        }.padding(4).background(Palette.conversationPaper, in: RoundedRectangle(cornerRadius: 13))
         ForEach(mode == "Together" ? ["all"] : mode == "Individually" ? lanes : [], id: \.self) { key in
             HStack {
-                Text(label(key) + " · " + String(cost(key)) + " credits")
+                Text(label(key)).font(AppFont.ui(14, weight: .medium))
+                Text(String(cost(key)) + " credits").foregroundStyle(Palette.secondary)
                 Spacer()
                 Picker(label(key), selection: Binding(get: { days[key] ?? 7 }, set: { days[key] = $0 })) {
                     if key != "all" { Text("Off").tag(0) }
@@ -136,8 +165,17 @@ struct ProjectResearchControls: View {
         }
         if mode != "Manual" {
             Divider()
-            Toggle("Use purchased credits when needed", isOn: $purchased).toggleStyle(.switch)
-            Toggle("Pause schedule", isOn: $paused).toggleStyle(.switch)
+            HStack {
+                Text("Use purchased credits when needed")
+                Spacer()
+                Toggle("Use purchased credits when needed", isOn: $purchased).labelsHidden().toggleStyle(.switch).tint(Palette.mint)
+            }
+            Divider()
+            HStack {
+                Text("Pause schedule")
+                Spacer()
+                Toggle("Pause schedule", isOn: $paused).labelsHidden().toggleStyle(.switch).tint(Palette.mint)
+            }
         }
     }
 
