@@ -19,6 +19,7 @@ enum LicenseKeyFormat {
 
 /// A genuinely single-line AppKit field. Pasting line breaks cannot grow it.
 struct LicenseKeyField: NSViewRepresentable {
+    static let keyFont = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
     @Binding var text: String
     @Binding var focused: Bool
     var enabled: Bool
@@ -27,11 +28,8 @@ struct LicenseKeyField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField()
         field.delegate = context.coordinator
-        field.placeholderAttributedString = NSAttributedString(string: "License Key", attributes: [
-            .foregroundColor: NSColor.white.withAlphaComponent(0.58)
-        ])
+        field.font = Self.keyFont
         field.setAccessibilityLabel("License key")
-        field.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         field.textColor = .white
         field.isBordered = false
         field.drawsBackground = false

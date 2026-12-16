@@ -196,6 +196,17 @@ struct EarlyAccessRootView: View {
                         Image(systemName: "key.fill").foregroundStyle(.secondary)
                         LicenseKeyField(text: $key, focused: $keyFocused, enabled: !license.busy, submit: save)
                             .frame(height: 21)
+                            // AppKit otherwise redraws the hint in the field editor on focus.
+                            .overlay(alignment: .leading) {
+                                if key.isEmpty {
+                                    Text("License Key")
+                                        .font(Font(LicenseKeyField.keyFont))
+                                        .foregroundStyle(.white.opacity(0.58))
+                                        .padding(.leading, 4)
+                                        .allowsHitTesting(false)
+                                        .accessibilityHidden(true)
+                                }
+                            }
                     }
                     .padding(.horizontal, 14).frame(height: 42)
                     .background(keyFocused ? Color.mint.opacity(0.065) : .clear)
@@ -218,7 +229,7 @@ struct EarlyAccessRootView: View {
                     Link("Recover license", destination: SupportLinks.help).foregroundStyle(EarlyPalette.mint)
                 }.foregroundStyle(.secondary)
             } else if choice == .project {
-                Label(first == nil ? "Start with a short description of your app." : "Your project is saved", systemImage: "folder")
+                Label(first == nil ? "Describe your app." : "Your project is saved", systemImage: "folder")
                     .foregroundStyle(.secondary)
             } else {
                 Label("Activate on up to 2 devices.", systemImage: "laptopcomputer").foregroundStyle(.secondary)
