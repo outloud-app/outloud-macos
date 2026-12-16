@@ -42,7 +42,7 @@ struct outloudApp: App {
                ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] == "1",
                LicenseEnvironment.mode == "test" {
                 ProgressView("Checking test workspace…").task { await ReleaseCheck.run(phase) }
-            } else if ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] == "1" {
+            } else if LicenseEnvironment.customerLab || ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] == "1" {
                 EarlyAccessRootView()
             } else { ContentView() }
             #else

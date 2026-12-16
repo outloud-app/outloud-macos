@@ -13,6 +13,7 @@ struct BillingSettings: View {
     @State private var unavailable = false
     private var license: LicenseController { LicenseController.shared }
     private var options: [Int] { usage?.packs ?? [] }
+    private var displayedPacks: [Int] { options.isEmpty ? [1000, 2000, 5000, 10000] : options }
     private func price(_ amount: Int) -> String { String(format: "£%d.%02d", amount / 100, amount % 100) }
     private var order: UUID? { UUID(uuidString: String(pending.prefix(36))) }
     private var pack: Int? { Int(pending.dropFirst(37)) }
@@ -30,9 +31,9 @@ struct BillingSettings: View {
                         Button("Check payment") { Task { await check() } }
                         Button("Cancel checkout") { Task { await check(cancel: true) } }
                     }.disabled(busy)
-                } else if let usage, !options.isEmpty {
+                } else {
                     HStack(spacing: 10) {
-                        ForEach(options, id: \.self) { amount in
+                        ForEach(displayedPacks, id: \.self) { amount in
                             Button {
                                 selected = amount
                                 accepted = false
@@ -43,10 +44,14 @@ struct BillingSettings: View {
                                 }.frame(maxWidth: .infinity).padding(.vertical, 15)
                                     .background(selected == amount ? Palette.mint.opacity(0.09) : Palette.background, in: RoundedRectangle(cornerRadius: 12))
                                     .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(selected == amount ? Palette.mint : Palette.border))
-                            }.buttonStyle(.plain).accessibilityAddTraits(selected == amount ? .isSelected : [])
+                            }.buttonStyle(.plain).disabled(!options.contains(amount)).accessibilityAddTraits(selected == amount ? .isSelected : [])
                         }
                     }
-                    if let selected, options.contains(selected) {
+                    if options.isEmpty {
+                        Text(usage == nil ? "Connect to Outloud to verify your balance and purchase credits." : "Credit purchases are unavailable for this account.")
+                            .foregroundStyle(Palette.secondary)
+                        Button("Check availability") { Task { await reload() } }.buttonStyle(AppButtonStyle())
+                    } else if let usage, let selected, options.contains(selected) {
                         SettingValue("Balance after purchase", (usage.available + selected).formatted() + " credits")
                         Text("One payment. No automatic top-ups. Purchased credits roll over and need active access to use. Included credits expire at reset and are used first.")
                             .foregroundStyle(Palette.secondary)
@@ -61,9 +66,6 @@ struct BillingSettings: View {
                     } else {
                         Text("Choose a pack for a one-time payment. No automatic top-ups.").foregroundStyle(Palette.secondary)
                     }
-                } else {
-                    Text(usage?.included == nil ? "Sign in with an active license to see your balance and buy credits. For testing, use the Outloud Sandbox scheme." : "Credit purchases are paused for this account.")
-                    Button("Check availability") { Task { await reload() } }
                 }
                 if !notice.isEmpty { Text(notice).foregroundStyle(Palette.mint) }
             }
@@ -113,7 +115,7 @@ struct BillingSettings: View {
     }
 
     private func checkout(_ amount: Int) {
-        guard !busy else { return }
+        guard !busy, order != nil || (accepted && options.contains(amount)) else { return }
         let operation = order ?? UUID()
         pending = operation.uuidString + "/" + String(amount)
         busy = true

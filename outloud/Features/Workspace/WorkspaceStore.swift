@@ -59,7 +59,7 @@ final class WorkspaceStore {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 fileURL = directory.appendingPathComponent("workspace-v1.json")
                 #if DEBUG
-                if ProcessInfo.processInfo.environment["OUTLOUD_CUSTOMER_LAB"] == "1" {
+                if LicenseEnvironment.customerLab {
                     fileURL = directory.appendingPathComponent("sandbox-workspace-v1.json")
                 }
                 #endif

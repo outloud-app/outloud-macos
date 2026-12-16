@@ -52,13 +52,13 @@ struct WorkspaceSidebar: View {
                 }.buttonStyle(.plain).accessibilityLabel("More").help("More")
                     .popover(isPresented: $moreOpen, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 2) {
-                            moreRow("Settings", symbol: "gearshape") { store.openSettings() }
                             moreRow("License & Plan", symbol: "key") { store.openSettings(.license) }
                             moreRow("Privacy & Data", symbol: "hand.raised") { store.openSettings(.privacy) }
                             moreRow("Billing", symbol: "creditcard") { store.openSettings(.billing) }
                             moreRow("Usage", symbol: WorkspaceSettingsSection.usage.symbol) { store.openSettings(.usage) }
                             moreRow("Research", symbol: WorkspaceSettingsSection.research.symbol) { store.openSettings(.research) }
                             Divider().padding(.vertical, 4)
+                            moreRow("Settings", symbol: "gearshape") { store.openSettings() }
                             moreRow("Help", symbol: "questionmark.circle") { NSWorkspace.shared.open(SupportLinks.help) }
                             moreRow("About Outloud", symbol: "info.circle") { store.openSettings(.help) }
                         }.padding(8).frame(width: 205)

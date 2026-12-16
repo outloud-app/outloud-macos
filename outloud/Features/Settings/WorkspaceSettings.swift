@@ -120,9 +120,7 @@ struct WorkspaceSettings: View {
             } else { ProgressView("Checking your plan") }
             Divider()
             Link("View plans", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
-            if usage?.portal == true {
-                Button("Open Billing") { section = .billing }.buttonStyle(AppButtonStyle())
-            }
+            Button("Open Billing") { section = .billing }.buttonStyle(AppButtonStyle())
             Link("Recover a key or move to another Mac", destination: SupportLinks.help)
             Button("Deactivate this Mac…") { confirmRemoval = true }.buttonStyle(.link)
                 .alert("Deactivate this Mac?", isPresented: $confirmRemoval) {

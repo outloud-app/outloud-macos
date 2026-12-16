@@ -6,6 +6,13 @@
     </BuildActionEntries>
   </BuildAction>
   <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO">
+    <PreActions>
+      <ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+        <ActionContent title="Start local fixture services" scriptText="&quot;$SRCROOT/scripts/start-sandbox.sh&quot;">
+          <EnvironmentBuildable><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="1845B31730936602000910AC" BuildableName="outloud.app" BlueprintName="outloud" ReferencedContainer="container:outloud.xcodeproj"/></EnvironmentBuildable>
+        </ActionContent>
+      </ExecutionAction>
+    </PreActions>
     <BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="1845B31730936602000910AC" BuildableName="outloud.app" BlueprintName="outloud" ReferencedContainer="container:outloud.xcodeproj"/></BuildableProductRunnable>
   </LaunchAction>
   <TestAction buildConfiguration="Debug" shouldUseLaunchSchemeArgsEnv="YES"><Testables/></TestAction>

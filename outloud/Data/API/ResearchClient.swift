@@ -13,6 +13,10 @@ struct ResearchClient {
 
     init() throws {
         #if DEBUG
+        if LicenseEnvironment.customerLab {
+            endpoint = URL(string: "http://127.0.0.1:48735")!
+            return
+        }
         if let raw = ProcessInfo.processInfo.environment["OUTLOUD_RESEARCH_API_URL"],
            let url = URL(string: raw), url.scheme == "http", ["127.0.0.1", "localhost"].contains(url.host ?? "") {
             endpoint = url; return
@@ -47,7 +51,7 @@ struct ResearchClient {
         }
         if invitation == nil || path == "desktop/preview/claim" {
             #if DEBUG
-            if endpoint.scheme == "http", ["127.0.0.1", "localhost"].contains(endpoint.host ?? ""),
+            if !LicenseEnvironment.customerLab, endpoint.scheme == "http", ["127.0.0.1", "localhost"].contains(endpoint.host ?? ""),
                ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] != "1" {
                 // Accepted only by the explicitly enabled, loopback development service.
                 request.setValue("Bearer outloud-local-development", forHTTPHeaderField: "Authorization")

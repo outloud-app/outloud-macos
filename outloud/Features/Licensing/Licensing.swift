@@ -24,9 +24,21 @@ private struct LicenseReply: Decodable {
 }
 
 enum LicenseEnvironment {
+    #if DEBUG
+    // Xcode Run and opening the built app directly must select the same account,
+    // Keychain, project file and services. Keep explicit developer tools isolated.
+    static let customerLab: Bool = {
+        let env = ProcessInfo.processInfo.environment
+        if let override = env["OUTLOUD_CUSTOMER_LAB"] { return override == "1" }
+        if env["OUTLOUD_TEST_LICENSING"] != nil || env["OUTLOUD_LICENSE_API_URL"] != nil ||
+            env["OUTLOUD_RESEARCH_API_URL"] != nil || env["OUTLOUD_QA_MODE"] != nil { return false }
+        return env["OUTLOUD_PREVIEW_PATH"] == nil || env["OUTLOUD_PREVIEW_REAL_DATA"] == "1"
+    }()
+    #endif
+
     static var mode: String {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["OUTLOUD_CUSTOMER_LAB"] == "1" { return "test" }
+        if LicenseEnvironment.customerLab { return "test" }
         #endif
         if let configured = Bundle.main.object(forInfoDictionaryKey: "OutloudLicenseEnvironment") as? String { return configured }
         #if DEBUG
@@ -59,7 +71,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
     private(set) var message = "Enter the key from your license file."
     private var endpoint: URL? {
         #if DEBUG
-        if ProcessInfo.processInfo.environment["OUTLOUD_CUSTOMER_LAB"] == "1" { return URL(string: "http://127.0.0.1:48734") }
+        if LicenseEnvironment.customerLab { return URL(string: "http://127.0.0.1:48734") }
         if let value = ProcessInfo.processInfo.environment["OUTLOUD_LICENSE_API_URL"],
            let url = URL(string: value), ["https", "http"].contains(url.scheme ?? "") { return url }
         if Bundle.main.object(forInfoDictionaryKey: "OutloudLicenseServerURL") == nil {

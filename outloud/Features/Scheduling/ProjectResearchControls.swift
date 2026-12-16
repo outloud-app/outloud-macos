@@ -32,6 +32,9 @@ struct ProjectResearchControls: View {
                 Spacer()
                 Button("Usage") { store.openSettings(.usage) }.buttonStyle(.link)
             }
+            if current == nil || current?.active == false {
+                scheduleOptions.disabled(true)
+            }
             if let current, current.active == false {
                 Text("This project is saved. Your plan limits how many projects can run research.")
                     .foregroundStyle(Palette.secondary)
@@ -47,27 +50,7 @@ struct ProjectResearchControls: View {
             } else if let current {
                 if let reason = current.reason { Text(reason).foregroundStyle(.orange) }
                 if current.enabled || !current.intervals.isEmpty {
-                    Picker("Refresh", selection: $mode) {
-                        ForEach(["Manual", "Together", "Individually"], id: \.self) { Text($0) }
-                    }.pickerStyle(.segmented).labelsHidden()
-                    ForEach(mode == "Together" ? ["all"] : mode == "Individually" ? lanes : [], id: \.self) { key in
-                        HStack {
-                            Text(label(key) + " · " + String(cost(key)) + " credits")
-                            Spacer()
-                            Picker(label(key), selection: Binding(get: { days[key] ?? 7 }, set: { days[key] = $0 })) {
-                                if key != "all" { Text("Off").tag(0) }
-                                Text("Daily").tag(1)
-                                Text("Every two days").tag(2)
-                                Text("Every three days").tag(3)
-                                Text("Weekly").tag(7)
-                            }.labelsHidden().frame(width: 170)
-                        }
-                    }
-                    if mode != "Manual" {
-                        Divider()
-                        Toggle("Use purchased credits when needed", isOn: $purchased).toggleStyle(.switch)
-                        Toggle("Pause schedule", isOn: $paused).toggleStyle(.switch)
-                    }
+                    scheduleOptions
                     let forecast = proposed ?? current
                     HStack(spacing: 20) {
                         forecastValue("Before reset", forecast.until_reset)
@@ -95,7 +78,10 @@ struct ProjectResearchControls: View {
                             Text("Time zone · " + timezone)
                         }.padding(.top, 12).foregroundStyle(Palette.secondary)
                     }
-                } else { Text("Manual refresh · Scheduling is paused.").foregroundStyle(Palette.secondary) }
+                } else {
+                    scheduleOptions.disabled(true)
+                    Text("Automatic research is unavailable. You can still refresh manually.").foregroundStyle(Palette.secondary)
+                }
                 if !settings { HStack {
                     ForEach(lanes, id: \.self) { lane in
                         Button(label(lane) + " · " + String(cost(lane))) {
@@ -120,7 +106,7 @@ struct ProjectResearchControls: View {
                     if !Task.isCancelled { proposed = estimate }
                 } catch { if !Task.isCancelled { message = "Estimate unavailable. Showing saved usage." } }
             }
-            .task(id: id) { await load(save: false) }
+            .task(id: id) { if !id.isEmpty { await load(save: false) } }
             .alert("Save this schedule?", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
                 Button("Save") { Task { await load(save: true) } }
@@ -131,6 +117,30 @@ struct ProjectResearchControls: View {
             }
     }
 
+    @ViewBuilder private var scheduleOptions: some View {
+        Picker("Refresh", selection: $mode) {
+            ForEach(["Manual", "Together", "Individually"], id: \.self) { Text($0) }
+        }.pickerStyle(.segmented).labelsHidden()
+        ForEach(mode == "Together" ? ["all"] : mode == "Individually" ? lanes : [], id: \.self) { key in
+            HStack {
+                Text(label(key) + " · " + String(cost(key)) + " credits")
+                Spacer()
+                Picker(label(key), selection: Binding(get: { days[key] ?? 7 }, set: { days[key] = $0 })) {
+                    if key != "all" { Text("Off").tag(0) }
+                    Text("Daily").tag(1)
+                    Text("Every two days").tag(2)
+                    Text("Every three days").tag(3)
+                    Text("Weekly").tag(7)
+                }.labelsHidden().frame(width: 170)
+            }
+        }
+        if mode != "Manual" {
+            Divider()
+            Toggle("Use purchased credits when needed", isOn: $purchased).toggleStyle(.switch)
+            Toggle("Pause schedule", isOn: $paused).toggleStyle(.switch)
+        }
+    }
+
     private func forecastValue(_ label: String, _ value: Int) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(label).foregroundStyle(Palette.secondary)
@@ -139,6 +149,7 @@ struct ProjectResearchControls: View {
     }
 
     private func load(save: Bool, activate: Bool = false) async {
+        guard !id.isEmpty else { return }
         busy = true
         defer { busy = false }
         do {

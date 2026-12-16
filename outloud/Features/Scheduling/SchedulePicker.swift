@@ -15,11 +15,13 @@ struct SchedulePicker: View {
                 if let id = project.remoteResearchID {
                     ProjectResearchControls(store: store, id: id, settings: true).id(id)
                 } else {
+                    ProjectResearchControls(store: store, id: "", settings: true)
                     Text("Sync this project to save schedules. Syncing doesn’t run research or cost credits.")
                     Button("Sync project") { Task { await sync(project) } }.disabled(syncing)
                     if let error { Text(error).foregroundStyle(.orange) }
                 }
             } else {
+                ProjectResearchControls(store: store, id: "", settings: true)
                 Text("Create a project to schedule refreshes. New projects use manual research until you choose a frequency.")
                 Button("Create project") { store.goBack(); store.beginProjectCreation() }.buttonStyle(AppButtonStyle())
             }

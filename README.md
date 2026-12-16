@@ -35,7 +35,7 @@ Command-line build when the selected system toolchain is Command Line Tools:
 
 Unsigned builds are for local verification. Distribution signing and notarization are later release tasks.
 
-Workspace data: Application Support/Outloud/workspace-v1.json inside the app's container when sandboxed. Draft changes save locally as you edit. The app currently uses one workspace window to avoid competing independent in-memory stores.
+Customer testing uses sandbox-workspace-v1.json in Application Support/Outloud inside the app container. The previous workspace-v1.json remains available under Outloud Development. Draft changes save locally as you edit. The app currently uses one workspace window to avoid competing independent in-memory stores.
 
 ## Run the development API
 
@@ -100,9 +100,9 @@ Public waitlist: https://tryoutloud.pages.dev/.
 
 ### Running locally in Xcode
 
-Run the `outloud` scheme with the Debug configuration (⌘R). It opens the project chooser without a paid license. Sparkle is completely disabled in Debug, so a local build cannot install an older published app over itself. To test activation deliberately, add `OUTLOUD_TEST_LICENSING=1` to the scheme’s Run environment. Release builds always require activation.
+Run the `outloud` scheme in Debug (⌘R) for the customer experience. It starts the local services, restores the Stripe test account from the test Keychain and loads the separate customer workspace. Launching the built Debug app directly uses the same defaults while the services are running. Sparkle stays disabled in Debug. Release requires activation against the configured release authority.
 
-Local research uses the loopback service on port 8766. Start it from `/Users/apple/VSCodeProjects/outloud-backend` with `.venv/bin/python scripts/research/serve-local.py`. Its developer access works only when explicitly enabled on loopback, and never grants a production license. This launcher keeps paid collection disabled and reuses available research.
+Use the separate `Outloud Development` scheme for the previous standalone workspace. Local research uses the loopback service on port 8766. Start it from `/Users/apple/VSCodeProjects/outloud-backend` with `.venv/bin/python scripts/research/serve-local.py`. Its developer access works only when explicitly enabled on loopback, and never grants a production license. This launcher keeps paid collection disabled and reuses available research.
 
 Home, Discover and Conversations follow the supplied HTML prototype: topic filters, media reference cards, evidence-based feed summaries, and a conversation list with a selected discussion. Topic seeds are sent separately from confirmed product features and inform retrieval and local profile matching. Conversation lead/dismiss decisions persist across refreshes. Replies and unsupported performance statistics are not fabricated.
 
@@ -120,4 +120,4 @@ Xcode mirrors the filesystem under outloud. App owns the scene, commands and she
 
 ## Customer sandbox
 
-Use the shared Outloud Sandbox scheme or double-click scripts/Open Outloud Sandbox.command on the configured QA Mac. See the backend docs/customer-acceptance.md for setup, the existing account, test payments, scheduled work and local website. Research records are fixtures. The normal outloud scheme keeps its development and archive configuration.
+The standard Run action and the shared Outloud Sandbox scheme use the same customer environment. Alternatively double-click scripts/Open Outloud Sandbox.command on the configured QA Mac. See the backend docs/customer-acceptance.md for setup, the existing account, test payments, scheduled work and local website. Research records are fixtures. The normal outloud scheme keeps its development and archive configuration.
