@@ -21,6 +21,7 @@ struct EarlyAccessRootView: View {
     @State private var inputError = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var bellPulse = false
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var choice = ActivationChoice.project
     @State private var showingPreview = false
     @State private var entering = false
@@ -107,7 +108,7 @@ struct EarlyAccessRootView: View {
                     self.draftStore = nil
                     ProjectWindowMorph.prepareWorkspace()
                     showingPreview = true
-                }, onClose: { ProjectWindowMorph.collapse { self.draftStore = nil } })
+                }, onClose: closeSetup)
             } else if showingPreview, let first {
                 LockedWorkspace(project: first, activate: { credits in
                     unlockCost = credits
@@ -125,29 +126,85 @@ struct EarlyAccessRootView: View {
                 })
             } else { activation }
         }
-        .frame(width: ProjectWindowMorph.sizing.presentationSize?.width, height: ProjectWindowMorph.sizing.presentationSize?.height)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .frame(width: ProjectWindowMorph.sizing.fixedSize?.width, height: ProjectWindowMorph.sizing.fixedSize?.height)
-        .allowsHitTesting(!ProjectWindowMorph.sizing.isTransitioning)
+        .modifier(ProjectWindowLayout(starter: launcher && draftStore == nil && !reduceTransparency,
+                                      setup: draftStore != nil, workspace: showingPreview))
+        .preferredColorScheme(draftStore != nil ? .light : launcher || showingPreview ? nil : .dark)
+        #if DEBUG
+        .task { await checkWelcomeMotion() }
+        #endif
         .background(WorkspaceWindowMode(choosing: !showingPreview, creating: draftStore != nil,
             activating: !launcher && !showingPreview && draftStore == nil))
     }
+
+    private func openSetup() {
+        guard !ProjectWindowMorph.isTransitioning, draftStore == nil else { return }
+        ProjectWindowMorph.begin(fromStarter: false)
+        draftStore = launchStore
+    }
+
+    private func closeSetup() {
+        guard !ProjectWindowMorph.isTransitioning else { return }
+        ProjectWindowMorph.collapse { draftStore = nil }
+    }
+
+    #if DEBUG
+    @MainActor private func checkWelcomeMotion() async {
+        let env = ProcessInfo.processInfo.environment
+        guard LicenseEnvironment.welcomeDemo, env["OUTLOUD_PREVIEW_MOTION_CHECK"] == "1",
+              env["OUTLOUD_PREVIEW_PATH"] != nil else { return }
+        try? await Task.sleep(for: .seconds(1))
+        guard let window = ProjectWindowMorph.sourceWindow else { return }
+        // Exercise the same off-centre position as a manually moved window.
+        if let visible = window.screen?.visibleFrame, visible.width > 1100, visible.height > 870 {
+            window.setFrameOrigin(CGPoint(x: visible.midX - window.frame.width / 2 - 100,
+                                          y: visible.midY - window.frame.height / 2 + 30))
+        }
+        let origin = window.frame
+        for opening in [true, false] {
+            let start = window.frame
+            if opening { openSetup() } else { closeSetup() }
+            var samples = 0
+            var prior = start.width
+            for _ in 0..<75 {
+                try? await Task.sleep(for: .milliseconds(16))
+                let frame = window.frame
+                if abs(frame.width - prior) > 0.5 { samples += 1 }
+                precondition(abs(frame.midX - origin.midX) <= 1 && abs(frame.midY - origin.midY) <= 1, "Unexpected window movement")
+                precondition(opening ? frame.width >= prior - 1 : frame.width <= prior + 1, "Resize reversed direction")
+                prior = frame.width
+            }
+            precondition(NSWorkspace.shared.accessibilityDisplayShouldReduceMotion || samples >= 5)
+            precondition(!ProjectWindowMorph.isTransitioning && window.contentView?.alphaValue == 1)
+            precondition(window.contentView?.superview?.layer?.masksToBounds == true)
+            precondition(window.contentView?.superview?.layer?.cornerRadius == WorkspaceWindowMode.panelCornerRadius)
+            precondition(opening ? window.frame.width == 850 : window.frame == origin)
+            fputs("Welcome motion passed opening=\(opening) samples=\(samples)\n", stderr)
+        }
+    }
+    #endif
 
     private var activation: some View {
         VStack(spacing: 0) {
             Text("Welcome to Outloud").font(AppFont.ui(28, weight: .semibold)).tracking(-0.8)
             Text("Start with your app, or activate your license.")
                 .font(AppFont.ui(14)).foregroundStyle(.secondary).padding(.top, 12)
-            VStack(spacing: 16) {
-                ActivationChoices(choice: $choice)
+            VStack(spacing: 0) {
+                ActivationChoices(choice: $choice).padding(10)
                 if choice == .license {
-                    HStack {
+                    Divider().opacity(0.65)
+                    HStack(spacing: 9) {
                         Image(systemName: "key.fill").foregroundStyle(.secondary)
                         LicenseKeyField(text: $key, focused: $keyFocused, enabled: !license.busy, submit: save)
-                            .frame(height: 24)
-                    }.padding(10).background(.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 9))
+                            .frame(height: 21)
+                    }
+                    .padding(.horizontal, 14).frame(height: 42)
+                    .background(keyFocused ? Color.mint.opacity(0.065) : .clear)
                 }
-            }.padding(12).background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 19)).padding(.top, 32)
+            }
+            .background(.white.opacity(0.065))
+            .clipShape(RoundedRectangle(cornerRadius: 19))
+            .overlay(RoundedRectangle(cornerRadius: 19).strokeBorder(.white.opacity(0.09)))
+            .padding(.top, 32)
             Spacer(minLength: 12)
             if !inputError.isEmpty { Text(inputError).foregroundStyle(.orange).font(AppFont.ui(12)) }
             if choice == .license {
@@ -155,18 +212,23 @@ struct EarlyAccessRootView: View {
                     Button("Continue monthly…") { selectedPlan = ""; consent = false; selectingPlan = true }.buttonStyle(.link)
                 }
                 if unlockCost > 0 { Text("Activation unlocks this project for \(unlockCost) credits.").font(AppFont.ui(12)) }
-                Link("Lost your key? Recover license", destination: SupportLinks.help).foregroundStyle(EarlyPalette.mint)
+                HStack(spacing: 4) {
+                    Image(systemName: "questionmark.circle.fill")
+                    Text("Lost your key?")
+                    Link("Recover license", destination: SupportLinks.help).foregroundStyle(EarlyPalette.mint)
+                }.foregroundStyle(.secondary)
             } else if choice == .project {
-                Label(first == nil ? "Explore a locked research preview" : "Your project is saved", systemImage: "lock")
+                Label(first == nil ? "Start with a short description of your app." : "Your project is saved", systemImage: "folder")
+                    .foregroundStyle(.secondary)
             } else {
-                Label("Activate on up to two Macs", systemImage: "laptopcomputer")
+                Label("Activate on up to 2 devices.", systemImage: "laptopcomputer").foregroundStyle(.secondary)
             }
             Button {
                 switch choice {
                 case .license: save()
                 case .project:
                     if first != nil { entering = false; showingPreview = true }
-                    else { ProjectWindowMorph.begin(fromStarter: false); draftStore = launchStore }
+                    else { openSetup() }
                 case .purchase: NSWorkspace.shared.open(website)
                 }
             } label: {
@@ -181,9 +243,15 @@ struct EarlyAccessRootView: View {
                 .disabled(license.busy || (choice == .license && key.isEmpty))
                 .accessibilityIdentifier(choice == .license ? "outloud-activate" : choice.rawValue)
             if entering { Button("Back to projects") { entering = false }.buttonStyle(.plain).padding(.top, 8) }
-        }.font(AppFont.ui(13)).padding(.horizontal, 52).padding(.vertical, 48)
+        }.font(AppFont.ui(14, weight: .medium)).padding(.horizontal, 56).padding(.vertical, 42)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(.ultraThinMaterial).background(Color(white: 0.13)).preferredColorScheme(.dark)
+            .background {
+                if reduceTransparency { Color(white: 0.13).ignoresSafeArea() }
+                else {
+                    WelcomeWindowSurface().ignoresSafeArea()
+                        .overlay(Color.black.opacity(0.14).ignoresSafeArea())
+                }
+            }
             .onChange(of: choice) { _, _ in inputError = "" }
     }
 

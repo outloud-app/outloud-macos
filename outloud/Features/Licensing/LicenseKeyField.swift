@@ -27,7 +27,10 @@ struct LicenseKeyField: NSViewRepresentable {
     func makeNSView(context: Context) -> NSTextField {
         let field = NSTextField()
         field.delegate = context.coordinator
-        field.placeholderString = "OL-XXXXXX-XXXXXX-XXXXXX-XXXXXX"
+        field.placeholderAttributedString = NSAttributedString(string: "License Key", attributes: [
+            .foregroundColor: NSColor.white.withAlphaComponent(0.58)
+        ])
+        field.setAccessibilityLabel("License key")
         field.font = .monospacedSystemFont(ofSize: 14, weight: .regular)
         field.textColor = .white
         field.isBordered = false

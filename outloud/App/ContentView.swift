@@ -114,20 +114,10 @@ struct ContentView: View {
             Text("Only qualifying sections count. Included credits are used first.")
         }
         .task { await store.cacheProjectIcons(); await store.cacheSourceAvatars() }
-        // AppKit owns the outer frame. Changing SwiftUI's size constraints here
-        // causes a separate, unanimated resize before the native transition starts.
-        .frame(width: ProjectWindowMorph.sizing.presentationSize?.width,
-               height: ProjectWindowMorph.sizing.presentationSize?.height)
-        .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-        // Children extend into the hidden title bar. The native window masks its
-        // own edges; clipping this container cuts off the X and toolbar controls.
-        .allowsHitTesting(!ProjectWindowMorph.sizing.isTransitioning)
-        .frame(minWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? ((store.area == .projects && !store.showSettings) || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 1180),
-               maxWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? .infinity,
-               minHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? ((store.area == .projects && !store.showSettings) || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 740),
-               maxHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? .infinity)
-        .background { if store.showProjectForm && store.preparingProjectID == nil { Palette.background.ignoresSafeArea() } }
-        .modifier(WorkspaceWindowBackground(showingStarter: (store.area == .projects && !store.showSettings) && !store.showProjectForm))
+        .modifier(ProjectWindowLayout(
+            starter: store.area == .projects && !store.showSettings && !store.showProjectForm,
+            setup: store.showProjectForm && store.preparingProjectID == nil,
+            workspace: (store.area != .projects || store.showSettings) && !store.showProjectForm))
         .foregroundStyle(Palette.text)
         .preferredColorScheme(((store.area == .projects && !store.showSettings) && !store.showProjectForm) || store.preparingProjectID != nil ? nil : .light)
         .background(WorkspaceWindowMode(choosing: (store.area == .projects && !store.showSettings) || store.showProjectForm || store.preparingProjectID != nil,
@@ -492,15 +482,5 @@ extension ContentView {
     }
 }
 #endif
-
-private struct WorkspaceWindowBackground: ViewModifier {
-    var showingStarter: Bool
-    @ViewBuilder func body(content: Content) -> some View {
-        if #available(macOS 15.0, *) {
-            content.containerBackground(showingStarter ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.clear), for: .window)
-        }
-        else { content }
-    }
-}
 
 /// Observe a horizontal trackpad gesture only within the active workspace window.

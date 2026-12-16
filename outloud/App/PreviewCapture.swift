@@ -51,8 +51,16 @@ final class PreviewCaptureDelegate: NSObject, NSApplicationDelegate {
             if ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_NATIVE_WINDOW"] == "1", let window {
                 let capture = Process()
                 capture.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
-                capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), path]
-                do { try capture.run(); capture.waitUntilExit() } catch { fputs("Window capture failed.\n", stderr) }
+                let output = stdoutCapture
+                    ? FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".png")
+                    : URL(fileURLWithPath: path)
+                defer { if stdoutCapture { try? FileManager.default.removeItem(at: output) } }
+                capture.arguments = ["-x", "-o", "-l", String(window.windowNumber), output.path]
+                do {
+                    try capture.run()
+                    capture.waitUntilExit()
+                    if stdoutCapture { FileHandle.standardOutput.write(try Data(contentsOf: output)) }
+                } catch { fputs("Window capture failed.\n", stderr) }
                 NSApp.terminate(nil)
                 return
             }

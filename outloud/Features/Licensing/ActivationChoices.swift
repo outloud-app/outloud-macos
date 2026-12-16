@@ -22,12 +22,12 @@ struct ActivationChoices: View {
     @Binding var choice: ActivationChoice
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             ForEach(ActivationChoice.allCases, id: \.self) { option in
                 Button {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { choice = option }
                 } label: {
-                    VStack(spacing: 9) {
+                    VStack(spacing: 8) {
                         ZStack {
                             RoundedRectangle(cornerRadius: 13).fill(choice == option ? Color.mint.opacity(0.1) : Color.white.opacity(0.07))
                             Image(systemName: option.icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
@@ -36,9 +36,9 @@ struct ActivationChoices: View {
                                 .background(option.color).clipShape(RoundedRectangle(cornerRadius: 9))
                                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(.white.opacity(0.4)))
                                 .shadow(color: option.color.opacity(0.32), radius: 7, y: 3)
-                        }.frame(height: 71)
-                            .overlay(RoundedRectangle(cornerRadius: 13).stroke(choice == option ? Color.mint : .clear, lineWidth: 2))
-                        Text(option.rawValue).font(AppFont.ui(12, weight: .medium))
+                        }.frame(height: 66)
+                            .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(choice == option ? Color.mint : .white.opacity(0.06), lineWidth: choice == option ? 2 : 1))
+                        Text(option.rawValue).font(AppFont.ui(14, weight: choice == option ? .semibold : .medium))
                             .foregroundStyle(.white.opacity(choice == option ? 1 : 0.65))
                     }.contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityAddTraits(choice == option ? .isSelected : [])
@@ -56,6 +56,7 @@ struct PurchaseShine: View {
                 if !reduceMotion {
                     LinearGradient(colors: [.clear,.white,.clear], startPoint: .leading, endPoint: .trailing)
                         .frame(width: 58).rotationEffect(.degrees(14)).offset(x: moving ? 125 : -125)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .mask(Text("Purchase Outloud"))
                         .onAppear { withAnimation(.easeInOut(duration: 2.25).delay(0.45).repeatForever(autoreverses: false)) { moving = true } }
                 }

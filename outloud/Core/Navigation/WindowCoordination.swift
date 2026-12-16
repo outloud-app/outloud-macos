@@ -25,6 +25,38 @@ struct WelcomeWindowSurface: NSViewRepresentable {
     var isTransitioning = false
 }
 
+private struct WorkspaceWindowBackground: ViewModifier {
+    var showingStarter: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(macOS 15.0, *) {
+            content.containerBackground(showingStarter ? AnyShapeStyle(.ultraThinMaterial) : AnyShapeStyle(.clear), for: .window)
+        }
+        else { content }
+    }
+}
+
+/// Both ways into setup must allow intermediate sizes. Otherwise SwiftUI
+/// applies the form's minimum size before AppKit can animate the frame.
+struct ProjectWindowLayout: ViewModifier {
+    let starter: Bool
+    let setup: Bool
+    let workspace: Bool
+
+    func body(content: Content) -> some View {
+        let sizing = ProjectWindowMorph.sizing
+        let minimum = workspace && !sizing.isTransitioning ? CGSize(width: 1180, height: 740) : .zero
+        let fixed = sizing.fixedSize
+        content
+            .frame(width: sizing.presentationSize?.width, height: sizing.presentationSize?.height)
+            .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+            .allowsHitTesting(!sizing.isTransitioning)
+            .frame(minWidth: fixed?.width ?? minimum.width, maxWidth: fixed?.width ?? .infinity,
+                   minHeight: fixed?.height ?? minimum.height, maxHeight: fixed?.height ?? .infinity)
+            .background { if setup { Palette.background.ignoresSafeArea() } }
+            .modifier(WorkspaceWindowBackground(showingStarter: starter))
+    }
+}
+
 /// Resize only when entering/leaving the chooser, preserving user resizing within either view.
 struct WorkspaceWindowMode: NSViewRepresentable {
     static let panelCornerRadius: CGFloat = 16
@@ -233,7 +265,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     }
 
     private static var translucentDestination: Bool {
-        (currentMode == 1 || currentMode == 3) && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
+        (currentMode == 1 || currentMode == 3 || currentMode == 4) && !NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
     }
     static func prepareReturn() {
         sourceWindow = mainWindow()
