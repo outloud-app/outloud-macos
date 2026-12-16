@@ -234,26 +234,35 @@ struct ResearchClient {
     }
 
     private func request<T: Decodable>(_ path: String, body: Data? = nil,
-                                       researchContract: Bool = false, deadline: Date? = nil) async throws -> T {
+                                       researchContract: Bool = false, deadline: Date? = nil,
+                                       invitation: String? = nil, deleting: Bool = false) async throws -> T {
         var request = URLRequest(url: endpoint.appending(path: path))
-        request.httpMethod = body == nil ? "GET" : "POST"
+        request.httpMethod = deleting ? "DELETE" : body == nil ? "GET" : "POST"
         request.httpBody = body
         let timeout: TimeInterval = researchContract ? 12 : 150
         request.timeoutInterval = min(timeout, max(0.1, deadline?.timeIntervalSinceNow ?? timeout))
         request.cachePolicy = .reloadIgnoringLocalCacheData
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if researchContract { request.setValue("1", forHTTPHeaderField: "X-Outloud-Research-Contract") }
-        #if DEBUG
-        if endpoint.scheme == "http", ["127.0.0.1", "localhost"].contains(endpoint.host ?? ""),
-           ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] != "1" {
-            // Accepted only by the explicitly enabled, loopback development service.
-            request.setValue("Bearer outloud-local-development", forHTTPHeaderField: "Authorization")
-        } else {
-            try LicenseController.shared.authorizeResearch(&request)
+        if let invitation {
+            guard ["desktop/preview", "desktop/preview/claim"].contains(path),
+                  invitation.range(of: "^[A-Za-z0-9_-]{43,128}$", options: .regularExpression) != nil
+            else { throw ResearchError.rejected("Check the preview invitation and try again.") }
+            request.setValue(invitation, forHTTPHeaderField: "X-Outloud-Preview")
         }
-        #else
-        try LicenseController.shared.authorizeResearch(&request)
-        #endif
+        if invitation == nil || path == "desktop/preview/claim" {
+            #if DEBUG
+            if endpoint.scheme == "http", ["127.0.0.1", "localhost"].contains(endpoint.host ?? ""),
+               ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] != "1" {
+                // Accepted only by the explicitly enabled, loopback development service.
+                request.setValue("Bearer outloud-local-development", forHTTPHeaderField: "Authorization")
+            } else {
+                try LicenseController.shared.authorizeResearch(&request)
+            }
+            #else
+            try LicenseController.shared.authorizeResearch(&request)
+            #endif
+        }
         let (data, response) = try await Self.session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw ResearchError.response }
         guard (200..<300).contains(http.statusCode) else {
@@ -307,10 +316,73 @@ struct ResearchClient {
 
     func prepare(_ project: Project, targets: [WatchTarget] = []) async throws -> String {
         try Self.validateBrief(project)
-        let reply: Created = try await request("desktop/research", body: JSONEncoder().encode(ResearchBrief(project: project, targets: targets)),
+        if let id = project.remoteResearchID, id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) == nil { throw ResearchError.response }
+        let path = project.remoteResearchID.map { "desktop/projects/" + $0 + "/brief" } ?? "desktop/research"
+        let reply: Created = try await request(path, body: JSONEncoder().encode(ResearchBrief(project: project, targets: targets)),
                                                researchContract: true)
         guard reply.id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
         return reply.id
+    }
+
+    struct LockedSummary: Decodable {
+        let status: String
+        let credits: Int
+        let sections: [String]
+        let expires: Int?
+    }
+    func lockedSummary(_ invitation: String, start: Project? = nil) async throws -> LockedSummary {
+        if let start { try Self.validateBrief(start) }
+        let report: LockedSummary = try await request("desktop/preview",
+            body: try start.map { try JSONEncoder().encode(ResearchBrief(project: $0)) },
+            researchContract: true, invitation: invitation)
+        let prices = ["conversations": 150, "competitors": 150, "for_you": 100]
+        guard Set(report.sections).count == report.sections.count,
+              report.sections.allSatisfy({ prices[$0] != nil }),
+              report.sections.compactMap({ prices[$0] }).reduce(0, +) == report.credits else { throw ResearchError.response }
+        return report
+    }
+
+    func claimPreview(_ invitation: String, credits: Int) async throws -> String {
+        guard (1...400).contains(credits) else { throw ResearchError.response }
+        let reply: Created = try await request("desktop/preview/claim", body: JSONEncoder().encode(["credits": credits]),
+                                               researchContract: true, invitation: invitation)
+        guard reply.id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
+        return reply.id
+    }
+
+    func discardPreview(_ invitation: String) async throws {
+        let result: [String: Bool] = try await request("desktop/preview", researchContract: true,
+                                                       invitation: invitation, deleting: true)
+        guard result["deleted"] == true else { throw ResearchError.response }
+    }
+
+    struct ScheduleInput: Encodable {
+        let intervals: [String: Int]
+        let timezone: String
+        let purchased: Bool
+    }
+    struct Schedule: Decodable {
+        let intervals, next_runs: [String: Int]
+        let timezone: String
+        let purchased, enabled: Bool
+        let active: Bool?
+        let choices_left: Int?
+        let month, until_reset, included, allowance: Int
+        let reason: String?
+    }
+    func chooseActiveProject(_ id: String) async throws {
+        guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
+        let _: Created = try await request("desktop/projects/" + id + "/activate", body: Data("{}".utf8), researchContract: true)
+    }
+
+    func schedule(_ id: String, settings: ScheduleInput? = nil) async throws -> Schedule {
+        guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
+        return try await request("desktop/projects/" + id + "/schedule", body: try settings.map { try JSONEncoder().encode($0) }, researchContract: true)
+    }
+
+    func delete(_ id: String, name: String) async throws {
+        guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
+        let _: Created = try await request("desktop/projects/" + id + "/delete", body: JSONEncoder().encode(["name": name]), researchContract: true)
     }
 
     struct ModelRegistry: Decodable {
@@ -327,22 +399,31 @@ struct ResearchClient {
         let period_start: String
         let recorded_sessions: Int
         let last_model: String?
+        let included, purchased, held, reset, allowance, project_limit, saved_projects: Int?
+        let renewal: String?
+        let portal: Bool?
+        let packs: [Int]?
+        let activity: [Activity]?
+        struct Activity: Decodable {
+            let project, lane: String
+            let amount, recorded: Int
+        }
     }
 
     func researchUsage() async throws -> ResearchUsage {
         try await request("desktop/research/usage", researchContract: true)
     }
 
-    func load(_ id: String, deadline: Date, model: String?, retry: Bool,
+    func load(_ id: String, deadline: Date, model: String?, retry: Bool, attachOnly: Bool = false, section: String? = nil,
               onProgress: (ProgressReply) -> Void) async throws -> ProgressReply {
         guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
         let path = "desktop/projects/" + id + "/stream"
-        let options = ResearchStart(model: model, retry: retry,
+        let options = ResearchStart(model: model, retry: retry, section: section,
                                     seconds_remaining: min(300, max(0.1, deadline.timeIntervalSinceNow)),
                                     request_id: UUID().uuidString)
         let body = try JSONEncoder().encode(options)
         var state: ProgressReply
-        do { state = try await request(path, body: body, researchContract: true, deadline: deadline) }
+        do { state = try await request(path, body: attachOnly ? nil : body, researchContract: true, deadline: deadline) }
         catch let error as URLError where error.code != .cancelled {
             // The server may have accepted the original request before the connection went away.
             state = try await request(path, researchContract: true, deadline: deadline)
@@ -372,6 +453,7 @@ struct ResearchClient {
     private struct ResearchStart: Encodable {
         let model: String?
         let retry: Bool
+        let section: String?
         let seconds_remaining: Double
         let request_id: String
     }

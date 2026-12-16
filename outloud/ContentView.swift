@@ -83,6 +83,12 @@ struct ContentView: View {
         #if DEBUG
         .task { await checkWindowTransitionsIfRequested() }
         #endif
+        .alert("Refresh this project?", isPresented: $store.confirmResearch) {
+            Button("Cancel", role: .cancel) {}
+            Button(store.requestedSection == nil ? "Refresh for up to 400 credits" : store.requestedSection == "for_you" ? "Refresh for 100 credits" : "Refresh for 150 credits") { store.refreshResearch(confirmed: true) }
+        } message: {
+            Text("Conversations and Competitors cost 150 credits each. For You costs 100. Only sections with at least 15 qualifying originals are charged. Included credits are used first, then purchased credits.")
+        }
         .task { await store.cacheProjectIcons(); await store.cacheSourceAvatars() }
         // AppKit owns the outer frame. Changing SwiftUI's size constraints here
         // causes a separate, unanimated resize before the native transition starts.
@@ -92,9 +98,9 @@ struct ContentView: View {
         // Children extend into the hidden title bar. The native window masks its
         // own edges; clipping this container cuts off the X and toolbar controls.
         .allowsHitTesting(!ProjectWindowMorph.sizing.isTransitioning)
-        .frame(minWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? 0,
+        .frame(minWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? (store.area == .projects || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 1180),
                maxWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? .infinity,
-               minHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? 0,
+               minHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? (store.area == .projects || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 740),
                maxHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? .infinity)
         .background { if store.showProjectForm && store.preparingProjectID == nil { Palette.background.ignoresSafeArea() } }
         .modifier(WorkspaceWindowBackground(showingStarter: store.area == .projects && !store.showProjectForm))
@@ -142,7 +148,7 @@ struct ContentView: View {
 
     @ViewBuilder private var workspace: some View {
         if store.showSettings {
-            WorkspaceSettings(section: $store.settingsSection, onBack: { store.goBack() })
+            WorkspaceSettings(section: $store.settingsSection, projects: store.projects, onBack: { store.goBack() })
                 .frame(minWidth: 1180, minHeight: 740)
                 .background(WorkspaceShellBackground())
                 .ignoresSafeArea(.container, edges: .top)
@@ -414,8 +420,10 @@ struct WorkspaceSidebar: View {
                     .popover(isPresented: $moreOpen, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 2) {
                             moreRow("Settings", symbol: "gearshape") { store.openSettings() }
-                            moreRow("Usage & billing", symbol: WorkspaceSettingsSection.usage.symbol) { store.openSettings(.usage) }
-                            moreRow("Research model", symbol: WorkspaceSettingsSection.research.symbol) { store.openSettings(.research) }
+                            moreRow("License & Plan", symbol: "key") { store.openSettings(.license) }
+                            moreRow("Privacy & Data", symbol: "hand.raised") { store.openSettings(.privacy) }
+                            moreRow("Credits", symbol: WorkspaceSettingsSection.usage.symbol) { store.openSettings(.usage) }
+                            moreRow("Research", symbol: WorkspaceSettingsSection.research.symbol) { store.openSettings(.research) }
                             Divider().padding(.vertical, 4)
                             moreRow("Help", symbol: "questionmark.circle") { NSWorkspace.shared.open(SupportLinks.help) }
                             moreRow("About Outloud", symbol: "info.circle") { store.openSettings(.help) }
@@ -641,7 +649,7 @@ extension ContentView {
             ProjectWindowMorph.collapse { store.showProjectForm = false }
             await pause(); record("cancel-\(cycle)")
             if let project = store.projects.first {
-                ProjectWindowMorph.prepareWorkspace(); store.selectProject(project.id)
+                ProjectWindowMorph.prepareWorkspace(); store.selectProject(project.id, settleWindow: true)
                 await pause(); record("recent-\(cycle)")
                 let workspaceFrame = ProjectWindowMorph.sourceWindow!.frame
                 // The File menu and project switcher share this exact entry point.

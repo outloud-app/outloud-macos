@@ -39,6 +39,7 @@ struct FormInput: View {
 struct ProjectForm: View {
     @Bindable var store: WorkspaceStore
     var existingProject: Project? = nil
+    var draftOnly = false
     var expansion: Namespace.ID? = nil
     var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -89,7 +90,7 @@ struct ProjectForm: View {
         && description.trimmingCharacters(in: .whitespacesAndNewlines).count >= 30
         && description.count <= 1200 && !audience.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && audience.count <= 240 && website.count <= 500 && ResearchKeywords.valid(keywords)
     }
-    private var usesLink: Bool { launchStatus == "launched" && !manualEntry }
+    private var usesLink: Bool { !draftOnly && launchStatus == "launched" && !manualEntry }
     private var questionSequence: [Int] { usesLink && metadataRead ? [0, 2, 3, 4, 5] : Array(0...5) }
     private var progressKey: String { launchStatus + (usesLink ? ":link" : ":description") }
     private var currentNumber: Int { (questionSequence.firstIndex(of: question) ?? question) + 1 }
@@ -360,8 +361,12 @@ struct ProjectForm: View {
             if !category.isEmpty { Text(category).font(.system(size: 12)).foregroundStyle(accent) }
             Text("Audience: \(audience)").font(.system(size: 12)).foregroundStyle(ink.opacity(0.6))
             Text(description).font(.system(size: 13)).foregroundStyle(ink.opacity(0.65)).lineSpacing(4).lineLimit(5)
+            if existingProject == nil {
+                Text("Paid research · Up to 400 credits. Only sections with 15 or more qualifying originals are charged.")
+                    .font(AppFont.ui(12)).foregroundStyle(ink.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
+            }
             HStack(spacing: 17) {
-                Button(existingProject == nil ? "Create Project" : "Save Changes") { saveProject() }.buttonStyle(SetupButtonStyle(primary: true)).disabled(!validDetails)
+                Button(draftOnly ? "Save draft" : existingProject == nil ? "Create Project" : "Save Changes") { saveProject() }.buttonStyle(SetupButtonStyle(primary: true)).disabled(!validDetails)
                 Button("Refine profile") { manualEntry = true; question = 0 }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5))
             }
         }
@@ -384,7 +389,7 @@ struct ProjectForm: View {
         HStack(spacing: 18) {
             Button("Continue") { advanceQuestion() }.buttonStyle(SetupButtonStyle(primary: true)).disabled(disabled || advancing)
             if optional { Button("Skip") { advanceQuestion() }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5)) }
-            if launchStatus == "launched" && manualEntry {
+            if !draftOnly && launchStatus == "launched" && manualEntry {
                 Button("Use a link instead") {
                     manualQuestion = question; manualEntry = false; question = 0; metadataError = nil
                 }.buttonStyle(SetupButtonStyle(primary: false)).disabled(advancing)
@@ -449,6 +454,7 @@ struct ProjectForm: View {
         }
     }
     private func closeForm() {
+        if draftOnly { onClose?(); return }
         if let onClose { ProjectWindowMorph.collapse(completion: onClose) } else { dismiss() }
     }
     private func saveProject() {
@@ -456,8 +462,13 @@ struct ProjectForm: View {
         if let project = existingProject {
             store.updateBrief(id: project.id, name: name, description: description, audience: audience, website: normalizedWebsite, color: color, platform: productPlatform, status: launchStatus, keywords: ResearchKeywords.parse(keywords), competitors: CompetitorNames.parse(competitors), iconURL: iconURL, iconData: iconData)
         } else {
-            if !store.addProject(name: name, description: description, audience: audience, website: normalizedWebsite, color: color, platform: productPlatform, status: launchStatus, keywords: ResearchKeywords.parse(keywords), competitors: CompetitorNames.parse(competitors), iconURL: iconURL, iconData: iconData, prepareWorkspace: true) {
+            if !store.addProject(name: name, description: description, audience: audience, website: normalizedWebsite, color: color, platform: productPlatform, status: launchStatus, keywords: ResearchKeywords.parse(keywords), competitors: CompetitorNames.parse(competitors), iconURL: iconURL, iconData: iconData, prepareWorkspace: !draftOnly) {
                 metadataError = store.persistenceError
+            } else if draftOnly {
+                if let id = store.selectedProjectID, (UserDefaults.standard.string(forKey: "outloud.previewPending") ?? "").isEmpty {
+                    UserDefaults.standard.set(id.uuidString, forKey: "outloud.previewDraft")
+                }
+                onClose?()
             }
             return
         }
@@ -610,14 +621,15 @@ private struct PlatformTileStyle: ButtonStyle {
 }
 
 enum SetupFeedback {
-    private static var completionSound: NSSound?
+    private static let completionSound = Bundle.main.url(forResource: "WorkspaceReady", withExtension: "wav").flatMap { NSSound(contentsOf: $0, byReference: false) }
+    static func preload() { _ = completionSound }
     static func selection() {
         guard UserDefaults.standard.object(forKey: "setupHaptics") as? Bool ?? true else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(.alignment, performanceTime: .now)
     }
     static func complete() {
         selection()
-        if UserDefaults.standard.object(forKey: "setupSound") as? Bool ?? true { completionSound = NSSound(contentsOfFile: Bundle.main.path(forResource: "WorkspaceReady", ofType: "wav") ?? "", byReference: false); completionSound?.play() }
+        if UserDefaults.standard.object(forKey: "setupSound") as? Bool ?? true { completionSound?.stop(); completionSound?.play() }
     }
 }
 
@@ -721,6 +733,7 @@ struct BrandColorPicker: View {
 
 struct WorkspaceSettings: View {
     @Binding var section: WorkspaceSettingsSection
+    let projects: [Project]
     let onBack: () -> Void
     @AppStorage("setupSound") private var setupSound = true
     @AppStorage("setupHaptics") private var setupHaptics = true
@@ -729,6 +742,11 @@ struct WorkspaceSettings: View {
     @State private var usage: ResearchClient.ResearchUsage?
     @State private var modelUnavailable = false
     @State private var usageUnavailable = false
+    @State private var billingBusy = false
+    @State private var billingError: String?
+    @State private var confirmRemoval = false
+    @State private var pack: Int?
+    @State private var operation = UUID()
     @State private var retry = 0
 
     var body: some View {
@@ -758,6 +776,8 @@ struct WorkspaceSettings: View {
                     case .general: generalSettings
                     case .research: researchSettings
                     case .usage: usageSettings
+                    case .license: planSettings
+                    case .privacy: privacySettings
                     case .help: AppInformationView()
                     }
                 }.frame(maxWidth: 730, alignment: .leading).padding(38)
@@ -771,7 +791,7 @@ struct WorkspaceSettings: View {
                     do { registry = try await ResearchClient().researchModels() }
                     catch { if !Task.isCancelled { modelUnavailable = true } }
                 }
-                if section == .usage && !Task.isCancelled {
+                if (section == .usage || section == .license) && !Task.isCancelled {
                     usageUnavailable = false
                     do { usage = try await ResearchClient().researchUsage() }
                     catch { if !Task.isCancelled { usageUnavailable = true } }
@@ -793,7 +813,84 @@ struct WorkspaceSettings: View {
             .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
     }
 
-    private var researchSettings: some View {
+    private var planSettings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let usage {
+                detailRow("Plan", value: usage.plan ?? "Unavailable")
+                if let count = usage.saved_projects {
+                    detailRow("Saved projects", value: String(count) + " of " + (usage.project_limit.map(String.init) ?? "unlimited"))
+                }
+                if let amount = usage.allowance { detailRow("Shared monthly credits", value: amount.formatted()) }
+                if let date = parsedDate(usage.access_ends_at) { detailRow("Paid through", value: date.formatted(date: .abbreviated, time: .omitted)) }
+                if let renewal = usage.renewal { detailRow("Renewal", value: renewal == "none" ? "No automatic renewal" : "Monthly") }
+            } else if usageUnavailable {
+                Text("Your plan couldn’t be verified.")
+                Button("Try again") { retry += 1 }.buttonStyle(AppButtonStyle())
+            } else { ProgressView("Checking your plan") }
+            Divider()
+            Link("View plans", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
+            if usage?.portal == true {
+                Button("Manage payments and renewal") { openBilling(nil) }.buttonStyle(AppButtonStyle())
+            }
+            Link("Billing and license help", destination: SupportLinks.help)
+            Button("Deactivate this Mac…") { confirmRemoval = true }.buttonStyle(.link)
+                .alert("Deactivate this Mac?", isPresented: $confirmRemoval) {
+                    Button("Cancel", role: .cancel) {}
+                    Button("Deactivate", role: .destructive) {
+                        Task {
+                            billingBusy = true
+                            defer { billingBusy = false }
+                            do { try await LicenseController.shared.deactivate() }
+                            catch { billingError = error.localizedDescription }
+                        }
+                    }
+                } message: { Text("Your local projects stay on this Mac. Keep your key to activate again.") }
+            billingStatus
+        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    private func openBilling(_ amount: Int?) {
+        guard !billingBusy else { return }
+        billingBusy = true
+        billingError = nil
+        Task {
+            defer { billingBusy = false }
+            do {
+                let url = try await LicenseController.shared.billingURL(pack: amount, operation: operation)
+                if NSWorkspace.shared.open(url) { operation = UUID() }
+                else { billingError = "Couldn’t open your browser. Please try again." }
+            } catch { billingError = "Billing is unavailable. Please try again or contact support." }
+        }
+    }
+
+    @ViewBuilder private var billingStatus: some View {
+        if billingBusy { ProgressView("Contacting billing…") }
+        if let billingError { Text(billingError).foregroundStyle(.orange) }
+    }
+
+    private var privacySettings: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            detailRow("Projects on this Mac", value: projects.count.formatted())
+            Text("Delete a project and its linked research from Recent projects. Contact the developer to request your data or remove other records. Never send your license key or card details.")
+                .foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
+            Link("Request or delete my data", destination: URL(string: "mailto:wirebuilds@icloud.com?subject=Outloud%20data%20request")!)
+            Divider()
+            Link("Privacy policy", destination: URL(string: "https://tryoutloud.xyz/privacy/")!)
+        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
+            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+    }
+
+    @ViewBuilder private var researchSettings: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Set a schedule under About → Research in each project. New projects default to manual refresh.")
+            detailRow("All sections", value: "400 credits")
+            detailRow("Conversations", value: "150 credits")
+            detailRow("Competitors", value: "150 credits")
+            detailRow("For You", value: "100 credits")
+            Text("Opening reports, Following, saving and searching collected posts use no credits.")
+                .foregroundStyle(Palette.secondary)
+        }.padding(21).background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
         VStack(alignment: .leading, spacing: 12) {
             if let registry {
                 detailRow("Current model", value: displayModel(modelID.isEmpty ? registry.default_model : modelID))
@@ -845,9 +942,40 @@ struct WorkspaceSettings: View {
                 ProgressView("Loading usage").controlSize(.small)
             }
             Divider()
-            detailRow("Credit balance", value: "Unavailable")
-            Text("Credit balances and top-ups will appear here when billing is enabled.")
-                .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+            if let usage, let included = usage.included, let purchased = usage.purchased, let held = usage.held {
+                detailRow("Included remaining", value: included.formatted())
+                detailRow("Purchased remaining", value: purchased.formatted())
+                detailRow("Reserved for research", value: held.formatted())
+                if let reset = usage.reset {
+                    detailRow("Included credits reset", value: Date(timeIntervalSince1970: Double(reset)).formatted())
+                }
+                Text("Included credits expire at reset. Purchased credits carry over and require active access.")
+                    .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
+                if let packs = usage.packs, !packs.isEmpty {
+                    Menu("Buy credits") {
+                        ForEach(packs, id: \.self) { n in
+                            Button("£\(n/100) · \(n.formatted()) credits") { pack = n }
+                        }
+                    }.disabled(billingBusy)
+                    .alert("Buy \((pack ?? 0).formatted()) credits?", isPresented: Binding(get: { pack != nil }, set: { if !$0 { pack = nil } }), presenting: pack) { n in
+                        Button("Cancel", role: .cancel) {}
+                        Button("Continue to Stripe · £\(n/100)") { openBilling(n) }
+                    } message: { _ in
+                        let reset = usage.reset.map { Date(timeIntervalSince1970: Double($0)).formatted() } ?? "Unavailable"
+                        Text("You have \(included.formatted()) included and \(purchased.formatted()) purchased credits. Included credits reset on \(reset).\n\nCredit purchases are final. We don’t offer discretionary refunds for unused or partially used credits. Credits cannot be transferred or redeemed for cash. Included credits have no cash redemption value. Your statutory rights are unaffected. Purchased credits carry over and require active access.")
+                    }
+                    billingStatus
+                } else { Text("Top-ups are unavailable.").foregroundStyle(Palette.secondary) }
+                if let activity = usage.activity, !activity.isEmpty {
+                    Divider()
+                    Text("Recent activity").font(AppFont.ui(17, weight: .semibold))
+                    ForEach(activity.indices, id: \.self) { index in
+                        let item = activity[index]
+                        let name = projects.first { $0.remoteResearchID == item.project }?.name ?? "Project"
+                        detailRow(name + " · " + item.lane.replacingOccurrences(of: "_", with: " ").capitalized, value: item.amount.formatted())
+                    }
+                }
+            } else if usage != nil { Text("No balance information is available for this license.") }
         }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
             .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
     }
@@ -879,6 +1007,13 @@ struct AppInformationView: View {
             Divider()
             Link("Contact support", destination: SupportLinks.contact)
             Link("Send feedback", destination: SupportLinks.feedback)
+            Link("Outloud website", destination: URL(string: "https://tryoutloud.xyz/")!)
+            Link("Terms of Service", destination: URL(string: "https://tryoutloud.xyz/terms/")!)
+            Link("Refunds and cancellations", destination: URL(string: "https://tryoutloud.xyz/refunds/")!)
+            Link("Privacy policy", destination: URL(string: "https://tryoutloud.xyz/privacy/")!)
+            Divider()
+            Text("Developed by Jimmy Wire").font(AppFont.ui(14, weight: .medium))
+            Text("Outloud uses Lottie for animation and Sparkle for updates.").foregroundStyle(Palette.secondary)
             #if DEBUG
             Text("Development build · Automatic updates are off.").font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
             #else

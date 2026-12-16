@@ -109,7 +109,7 @@ final class WorkspaceStore {
         guard let fileURL else { return persistenceError == nil }
         let provisional = includingPreparation ? nil : preparingProjectID
         let savedReferences = references.filter { $0.projectID != provisional }
-        let snapshot = WorkspaceSnapshot(projects: projects.filter { $0.id != provisional },
+        let snapshot = WorkspaceSnapshot(projects: projects,
                                          selectedProjectID: provisional != nil ? selectionBeforePreparation : selectedProjectID,
                                          references: savedReferences,
                                          savedIDs: provisional != nil ? savedIDs.intersection(savedReferences.map(\.id)) : savedIDs,
@@ -211,11 +211,16 @@ final class WorkspaceStore {
         }
         guard saveSelection else { return }
         if settleWindow {
-            Task { [weak self] in
+            // Keep the feed and its media out of the native window resize transaction.
+            isHydrating = true
+            hydrationTask?.cancel()
+            hydrationTask = Task { [weak self] in
                 while ProjectWindowMorph.isTransitioning && !Task.isCancelled {
                     try? await Task.sleep(for: .milliseconds(30))
                 }
-                guard let self, selectedProjectID == id, area != .projects, !Task.isCancelled else { return }
+                guard let self, !Task.isCancelled else { return }
+                isHydrating = false
+                guard selectedProjectID == id, area != .projects else { return }
                 saveSelectionAndResumeResearch(id)
             }
         } else {
@@ -225,7 +230,9 @@ final class WorkspaceStore {
 
     private func saveSelectionAndResumeResearch(_ id: UUID) {
         persist()
-        if project?.initialResearchPending == true, researchingProjectID != id { refreshResearch(retry: false) }
+        if project?.remoteResearchID != nil, project?.followedSourcesChanged != true, researchingProjectID != id {
+            refreshResearch(retry: false, attachOnly: true)
+        }
     }
 
     func openPreparedProject() {
@@ -305,7 +312,7 @@ final class WorkspaceStore {
         projects[index].launchStatus = status
         projects[index].researchKeywords = keywords
         projects[index].competitors = competitors
-        if researchChanged { projects[index].remoteResearchID = nil }
+        if researchChanged { projects[index].followedSourcesChanged = true }
         guard persist() else { projects[index] = previous; return }
         if researchChanged {
             if researchingProjectID == id {
@@ -313,7 +320,6 @@ final class WorkspaceStore {
                 researchGeneration += 1
                 researchingProjectID = nil
             }
-            refreshResearch(retry: false)
         }
     }
 
@@ -356,6 +362,7 @@ final class WorkspaceStore {
         preparationMilestones = [:]
         preparationReady = false
         preparingProjectID = nil
+        persist()
     }
 
     var focusedConversationID: String?
@@ -426,6 +433,11 @@ final class WorkspaceStore {
         projects.append(project)
         selectedProjectID = project.id
         if prepareWorkspace {
+            guard persist(includingPreparation: true) else {
+                projects.removeLast()
+                selectedProjectID = previousSelection
+                return false
+            }
             selectionBeforePreparation = previousSelection
             preparingProjectID = project.id
             preparationMilestones = [:]
@@ -458,14 +470,19 @@ final class WorkspaceStore {
         }
     }
 
-    func refreshResearch(retry: Bool = true) {
+    var requestedSection: String?
+    var confirmResearch = false
+    func refreshResearch(retry: Bool = true, attachOnly: Bool = false, confirmed: Bool = false) {
+        if retry && !confirmed { requestedSection = nil; confirmResearch = true; return }
+        let section = confirmed ? requestedSection : nil
+        requestedSection = nil
         guard let project, !project.isExample, researchingProjectID != project.id else { return }
         researchTask?.cancel()
         researchGeneration += 1
         let generation = researchGeneration
         let projectID = project.id
         let deadline = Date().addingTimeInterval(300)
-        researchingProjectID = projectID
+        if !attachOnly { researchingProjectID = projectID }
         researchErrors[projectID] = nil
         researchNeedsDetails.remove(projectID)
         if preparingProjectID == projectID { preparationMilestones = ["product": "active"] }
@@ -483,12 +500,12 @@ final class WorkspaceStore {
                           let index = projects.firstIndex(where: { $0.id == projectID }) else { return }
                     projects[index].remoteResearchID = remoteID
                     projects[index].followedSourcesChanged = false
-                    if preparingProjectID != projectID, !persist() {
+                    if !persist(includingPreparation: true) {
                         throw ResearchError.rejected(persistenceError ?? "The project couldn’t be saved.")
                     }
                 }
                 let choice = UserDefaults.standard.string(forKey: "researchModel")
-                let final = try await client.load(remoteID, deadline: deadline, model: choice, retry: retry) { [weak self] state in
+                let final = try await client.load(remoteID, deadline: deadline, model: choice, retry: retry, attachOnly: attachOnly, section: section) { [weak self] state in
                     guard let self, !Task.isCancelled, self.researchGeneration == generation else { return }
                     if self.preparingProjectID == projectID, let milestones = state.milestones {
                         self.preparationMilestones = milestones
@@ -516,7 +533,7 @@ final class WorkspaceStore {
                     preparationReady = true
                 }
             } catch {
-                if !Task.isCancelled, researchGeneration == generation {
+                if !attachOnly, !Task.isCancelled, researchGeneration == generation {
                     if preparingProjectID == projectID {
                         preparationMilestones = preparationMilestones.mapValues { $0 == "active" ? "failed" : $0 }
                     }

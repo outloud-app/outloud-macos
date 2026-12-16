@@ -3,13 +3,17 @@ import SwiftUI
 
 enum WorkspaceSettingsSection: String, CaseIterable, Identifiable {
     case general = "General"
+    case license = "License & Plan"
+    case usage = "Credits"
     case research = "Research"
-    case usage = "Usage & billing"
-    case help = "About & support"
+    case privacy = "Privacy & Data"
+    case help = "About"
     var id: Self { self }
     var symbol: String {
         switch self {
         case .general: "slider.horizontal.3"
+        case .license: "key"
+        case .privacy: "hand.raised"
         case .research: "sparkle.magnifyingglass"
         case .usage: "gauge.with.dots.needle.50percent"
         case .help: "questionmark.circle"

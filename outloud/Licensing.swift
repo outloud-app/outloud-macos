@@ -19,14 +19,15 @@ private enum LicenseKeychain {
          kSecUseDataProtectionKeychain as String: true,
          kSecUseAuthenticationContext as String: context]
     }
-    static func clear() { SecItemDelete(query() as CFDictionary) }
-    static func read() -> String? {
-        var request = query()
+    static func clear(account: String = "device-session") { SecItemDelete(query(account: account) as CFDictionary) }
+    static func read(account: String = "device-session") -> String? {
+        var request = query(account: account)
         request[kSecReturnData as String] = true
         request[kSecMatchLimit as String] = kSecMatchLimitOne
         var item: CFTypeRef?
         if SecItemCopyMatching(request as CFDictionary, &item) == errSecSuccess,
            let data = item as? Data { return String(data: data, encoding: .utf8) }
+        guard account == "device-session" else { return nil }
         // Old development builds used the file-based login keychain. Never open
         // its password dialog during startup; migrate only an already-readable item.
         request.removeValue(forKey: kSecUseDataProtectionKeychain as String)
@@ -73,7 +74,15 @@ private enum LicenseError: LocalizedError {
         }
     }
 }
+struct ContinuationPlan: Decodable {
+    let name: String
+    let pence, credits: Int
+    let projects: Int?
+    var price: String { String(format: "£%d.%02d", pence / 100, pence % 100) }
+}
+
 private struct LicenseReply: Decodable {
+    var continuation: [String: ContinuationPlan]?
     var status: String
     var unlocked: Bool
     var device_token: String?
@@ -95,8 +104,19 @@ enum LicenseEnvironment {
     }
 }
 
+private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                    newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+        completionHandler(nil)
+    }
+}
+
 @MainActor @Observable final class LicenseController {
+    private static let session = URLSession(configuration: .ephemeral, delegate: LicenseSessionDelegate(), delegateQueue: nil)
     static let shared = LicenseController()
+    private(set) var continuation: [String: ContinuationPlan] = [:]
+    private var continuationOperation = ""
+    private var continuationKey = ""
     private(set) var unlocked = false
     private(set) var hasReservation = false
     private(set) var hasCompletedInitialCheck = false
@@ -133,7 +153,7 @@ enum LicenseEnvironment {
         request.timeoutInterval = 20
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONEncoder().encode(body)
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await Self.session.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw LicenseError.response }
         if http.statusCode != 200 {
             let detail = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
@@ -144,15 +164,73 @@ enum LicenseEnvironment {
         guard reply.environment == LicenseEnvironment.mode else { throw LicenseError.response }
         return reply
     }
+    func previewProof(for id: UUID) -> String? {
+        LicenseKeychain.read(account: "preview-" + id.uuidString)
+    }
+    func keepPreview(_ proof: String, for id: UUID) throws {
+        try LicenseKeychain.save(proof, account: "preview-" + id.uuidString)
+    }
+    func clearPreview(for id: UUID) {
+        LicenseKeychain.clear(account: "preview-" + id.uuidString)
+    }
+
     func authorizeResearch(_ request: inout URLRequest) throws {
         guard unlocked, let token = LicenseKeychain.read() else { throw ResearchError.activation }
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
+    }
+
+    func deactivate() async throws {
+        guard let token = LicenseKeychain.read() else { throw LicenseError.storage }
+        let reply = try await send("v1/licenses/deactivate", body: ["device_token": token])
+        guard reply.status == "deactivated" else { throw LicenseError.response }
+        forget()
+    }
+
+    func billingURL(pack: Int? = nil, operation: UUID = UUID()) async throws -> URL {
+        guard let endpoint, unlocked, let token = LicenseKeychain.read() else { throw LicenseError.configuration }
+        var body = ["device_token": token]
+        if let pack {
+            body["pack"] = String(pack)
+            body["accepted"] = "1.2026.20"
+            body["operation"] = operation.uuidString
+        }
+        let action = pack == nil ? "portal" : "topup"
+        return try await destination(endpoint, action: action, body: body)
+    }
+
+    func continueFounder(_ key: String, plan: String) async throws -> URL {
+        guard let endpoint, LicenseEnvironment.mode == "test", key == continuationKey, continuation[plan] != nil,
+              !busy, !unlocked else { throw LicenseError.configuration }
+        busy = true
+        defer { busy = false }
+        return try await destination(endpoint, action: "continue", body: [
+            "license_key": key, "plan": plan, "accepted": "1.2026.20", "operation": continuationOperation
+        ])
+    }
+
+    private func destination(_ endpoint: URL, action: String, body: [String: String]) async throws -> URL {
+        var request = URLRequest(url: endpoint.appending(path: "v1/billing/" + action))
+        request.httpMethod = "POST"
+        request.httpBody = try JSONEncoder().encode(body)
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.timeoutInterval = 20
+        let (data, response) = try await Self.session.data(for: request)
+        struct Destination: Decodable { let url: URL; let environment: String }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              let result = try? JSONDecoder().decode(Destination.self, from: data),
+              result.environment == LicenseEnvironment.mode, result.url.scheme == "https",
+              result.url.user == nil, result.url.password == nil, result.url.port == nil,
+              result.url.host == (action == "portal" ? "billing.stripe.com" : "checkout.stripe.com")
+        else { throw LicenseError.response }
+        return result.url
     }
 
     func activate(_ key: String) async {
         guard !busy else { return }
         busy = true
         defer { busy = false }
+        continuation = [:]
+        continuationKey = ""
         do {
             let reply = try await send("v1/licenses/activate", body: ["license_key": key.trimmingCharacters(in: .whitespacesAndNewlines), "device_id": deviceID])
             if (reply.preorder_verified == true || reply.unlocked), let token = reply.device_token {
@@ -165,6 +243,11 @@ enum LicenseEnvironment {
             } else {
                 hasReservation = false
                 unlocked = false
+                if reply.status == "expired", LicenseEnvironment.mode == "test" {
+                    continuation = reply.continuation ?? [:]
+                    continuationKey = key
+                    continuationOperation = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
+                }
                 message = reply.message ?? "This license needs attention. Contact support with your receipt."
             }
         } catch { unlocked = false; message = error.localizedDescription }

@@ -37,7 +37,12 @@ struct outloudApp: App {
     var body: some Scene {
         Window("Outloud", id: "workspace") {
             #if DEBUG
-            if ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] == "1" {
+            if let phase = ProcessInfo.processInfo.environment["OUTLOUD_RELEASE_CHECK"],
+               ProcessInfo.processInfo.environment["OUTLOUD_QA_MODE"] == "1",
+               ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] == "1",
+               LicenseEnvironment.mode == "test" {
+                ProgressView("Checking test workspace…").task { await ReleaseCheck.run(phase) }
+            } else if ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] == "1" {
                 EarlyAccessRootView()
             } else { ContentView() }
             #else
@@ -46,7 +51,7 @@ struct outloudApp: App {
         }
         .defaultSize(width: 1080, height: 760)
         .windowStyle(.hiddenTitleBar)
-        .windowResizability(.automatic)
+        .windowResizability(.contentSize)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Project…") { NotificationCenter.default.post(name: .outloudNewProject, object: nil) }
@@ -93,3 +98,46 @@ struct outloudApp: App {
         NotificationCenter.default.post(name: .outloudWorkspaceAction, object: name)
     }
 }
+
+#if DEBUG
+@MainActor private enum ReleaseCheck {
+    // Runs in place of the UI with isolated QA Keychain entries and no customer workspace.
+    static func run(_ phase: String) async {
+        let env = ProcessInfo.processInfo.environment
+        let license = LicenseController.shared
+        defer { NSApp.terminate(nil) }
+        do {
+            guard env["OUTLOUD_LICENSE_API_URL"] == "http://127.0.0.1:48734",
+                  env["OUTLOUD_RESEARCH_API_URL"] == "http://127.0.0.1:48735",
+                  let id = UUID(uuidString: env["OUTLOUD_QA_DRAFT"] ?? "") else { throw ResearchError.configuration }
+            let client = try ResearchClient()
+            if phase == "activate" {
+                guard let key = env["OUTLOUD_QA_KEY"], let proof = env["OUTLOUD_QA_PROOF"] else { throw ResearchError.activation }
+                try license.keepPreview(proof, for: id)
+                let summary = try await client.lockedSummary(proof)
+                guard summary.credits == 150, summary.sections == ["conversations"] else { throw ResearchError.response }
+                await license.activate(key)
+                guard license.unlocked else { throw ResearchError.activation }
+                let usage = try await client.researchUsage()
+                guard usage.included == 3000, usage.project_limit == 3, usage.saved_projects == 0 else { throw ResearchError.response }
+                _ = try await client.claimPreview(proof, credits: summary.credits)
+                // Terminate without persisting the returned ID to exercise recovery on restart.
+            } else {
+                await license.restore()
+                guard phase == "recover", license.unlocked, let proof = license.previewProof(for: id) else { throw ResearchError.activation }
+                let remote = try await client.claimPreview(proof, credits: 150)
+                let usage = try await client.researchUsage()
+                guard usage.included == 2850, usage.saved_projects == 1, usage.held == 0 else { throw ResearchError.response }
+                try await client.delete(remote, name: "QA preview")
+                guard try await client.researchUsage().saved_projects == 0 else { throw ResearchError.response }
+                license.clearPreview(for: id)
+                try await license.deactivate()
+                guard !license.unlocked else { throw ResearchError.activation }
+            }
+            print("PASS release check " + phase)
+        } catch {
+            print("FAIL release check " + phase + " " + error.localizedDescription)
+        }
+    }
+}
+#endif

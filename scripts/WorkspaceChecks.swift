@@ -292,9 +292,11 @@ struct WorkspaceChecks {
         preparation.importReference(title: "Staged research", url: "https://example.com/post", note: "", platform: .web)
         preparation.toggleSaved(preparation.projectReferences[0])
         let whilePreparing = WorkspaceStore(storageURL: preparationFile)
-        precondition(whilePreparing.projects.map(\.id) == originalSelection.map { [$0] } ?? [])
+        precondition(whilePreparing.projects.count == 2 && whilePreparing.projects.last?.initialResearchPending == true)
+        precondition(whilePreparing.projects.last?.id == cancelledID)
         precondition(whilePreparing.selectedProjectID == originalSelection && whilePreparing.references.isEmpty && whilePreparing.savedIDs.isEmpty)
         preparation.returnToProjectSetup()
+        precondition(WorkspaceStore(storageURL: preparationFile).projects.count == 1)
         precondition(preparation.showProjectForm && preparation.preparingProjectID == nil && preparation.selectedProjectID == originalSelection)
         precondition(!preparation.projects.contains { $0.id == cancelledID } && preparation.references.isEmpty && preparation.savedIDs.isEmpty)
         precondition(preparation.addProject(name: "Finished project", description: "A workspace ready to save and open.",

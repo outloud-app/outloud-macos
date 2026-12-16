@@ -334,8 +334,12 @@ struct LauncherCloseButton: View {
 /// A compact native welcome window; project content stays in the full black workspace.
 struct ProjectWelcomeView: View {
     @Bindable var store: WorkspaceStore
+    @AppStorage("outloud.previewPending") private var previewID = ""
+    @State private var previewOpen = false
     @State private var deletingProject: Project?
     @State private var confirmingDeletion = false
+    @State private var deletionFailure: String?
+    @State private var removing = false
     @State private var deletionName = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var expansion: Namespace.ID? = nil
@@ -348,7 +352,7 @@ struct ProjectWelcomeView: View {
                 .frame(width: 86, height: 86).scaleEffect(1.16)
                 .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous)).padding(.top, 44)
             Text("Outloud").font(.system(size: 23, weight: .semibold)).padding(.top, 10)
-            newProject.background(ProjectCapsuleAnchor()).padding(.top, 28).padding(.bottom, 28)
+            newProject.onAppear { SetupFeedback.preload() }.background(ProjectCapsuleAnchor()).padding(.top, 28).padding(.bottom, 28)
             HStack {
                 Text("Recent projects").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
@@ -358,10 +362,18 @@ struct ProjectWelcomeView: View {
                 VStack(spacing: 2) {
                     ForEach(store.projects) { project in
                         RecentProjectRow(project: project, open: {
+                            if previewID == project.id.uuidString {
+                                previewOpen = true
+                                return
+                            }
                             ProjectWindowMorph.prepareWorkspace()
                             store.selectProject(project.id, settleWindow: true)
                             SetupFeedback.complete()
                         }, delete: {
+                            if previewID == project.id.uuidString {
+                                previewOpen = true
+                                return
+                            }
                             deletionName = ""; deletingProject = project
                             withAnimation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.72)) { confirmingDeletion = true }
                         }).transition(.asymmetric(insertion: .opacity, removal: .move(edge: .leading).combined(with: .opacity)))
@@ -381,10 +393,15 @@ struct ProjectWelcomeView: View {
             HStack {
                 Link("Support", destination: SupportLinks.contact).foregroundStyle(.secondary)
                 Spacer()
+                if !previewID.isEmpty {
+                    Button("Review preview…") { previewOpen = true }.buttonStyle(.link)
+                    Spacer()
+                }
                 Button("Import project…") { store.chooseProjectArchive() }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
             }.font(.system(size: 11)).padding(.top, 18)
         }
+        .sheet(isPresented: $previewOpen) { LockedResearchSheet(store: store, activated: true) }
         .padding(.horizontal, 40).padding(.bottom, 28)
         .frame(minWidth: 480, idealWidth: 520, maxWidth: .infinity, minHeight: 600, idealHeight: 650, maxHeight: .infinity)
         .background((systemScheme == .dark ? Color.black.opacity(0.42) : Color.white.opacity(0.06)).ignoresSafeArea())
@@ -402,12 +419,26 @@ struct ProjectWelcomeView: View {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { confirmingDeletion = false }
                 }) { typedName in
                     guard typedName == project.name else { return }
-                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { confirmingDeletion = false }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
-                        withAnimation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.84)) { _ = store.deleteProject(project.id, confirmedName: typedName) }
-                        deletingProject = nil
+                    guard !removing else { return }
+                    removing = true
+                    Task {
+                        defer { removing = false }
+                        do {
+                            if let id = project.remoteResearchID {
+                                try await ResearchClient().delete(id, name: project.name)
+                            }
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                confirmingDeletion = false
+                                _ = store.deleteProject(project.id, confirmedName: typedName)
+                                deletingProject = nil
+                            }
+                        } catch { deletionFailure = error.localizedDescription }
                     }
-                }.transition(.opacity)
+                }.disabled(removing).overlay { if removing { ProgressView("Deleting project…") } }
+                    .alert("Project kept", isPresented: Binding(get: { deletionFailure != nil }, set: { if !$0 { deletionFailure = nil } })) {
+                        Button("OK") { deletionFailure = nil }
+                    } message: { Text(deletionFailure ?? "") }
+                    .transition(.opacity)
             }
         }
 
@@ -790,11 +821,19 @@ struct WorkspaceWindowMode: NSViewRepresentable {
             }
         }
         #endif
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = 0.68
-            context.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0, 0.2, 1)
-            window.animator().setFrame(to, display: true)
-        } completionHandler: { Task { @MainActor in finish() } }
+        // Let SwiftUI finish installing the destination host and releasing its
+        // old content-size constraints before starting the first AppKit frame.
+        DispatchQueue.main.async {
+            guard transitionID == id else { return }
+            window.contentView?.layoutSubtreeIfNeeded()
+            window.contentMinSize = .zero
+            window.contentMaxSize = NSSize(width: 10000, height: 10000)
+            NSAnimationContext.runAnimationGroup { context in
+                context.duration = 0.68
+                context.timingFunction = CAMediaTimingFunction(controlPoints: 0.32, 0, 0.2, 1)
+                window.animator().setFrame(to, display: true)
+            } completionHandler: { Task { @MainActor in finish() } }
+        }
     }
     static func collapse(completion: @escaping () -> Void) {
         prepareReturn()

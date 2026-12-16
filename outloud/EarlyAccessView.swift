@@ -11,15 +11,29 @@ private enum EarlyPalette {
 struct EarlyAccessRootView: View {
     @State private var license = LicenseController.shared
     @State private var key = ""
+    @State private var draftStore: WorkspaceStore?
+    @AppStorage("outloud.previewDraft") private var draftID = ""
+    @State private var previewStore: WorkspaceStore?
     @State private var keyFocused = false
+    @State private var selectingPlan = false
+    @State private var selectedPlan = ""
+    @State private var consent = false
     @State private var inputError = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var bellPulse = false
-    private let website = URL(string: "https://tryoutloud.pages.dev/checkout/")!
+    private let website = URL(string: "https://tryoutloud.xyz/#pricing")!
     var body: some View {
         Group {
             if license.unlocked { ContentView() }
             else { reservationView }
+        }.sheet(isPresented: Binding(get: { draftStore != nil }, set: { if !$0 { draftStore = nil } })) {
+            if let draftStore {
+                ProjectForm(store: draftStore, draftOnly: true, onClose: { self.draftStore = nil })
+            }
+        }.sheet(isPresented: Binding(get: { previewStore != nil }, set: { if !$0 { previewStore = nil } })) {
+            if let previewStore {
+                LockedResearchSheet(store: previewStore, activated: false)
+            }
         }
     }
     private var reservationView: some View {
@@ -80,7 +94,7 @@ struct EarlyAccessRootView: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Activate Outloud")
                     .font(AppFont.ui(33, weight: .medium)).tracking(-1.2)
-                Text("Enter your license key to save your place on this Mac.")
+                Text("Enter your license key to activate Outloud on this Mac.")
                     .font(AppFont.ui(14)).foregroundStyle(EarlyPalette.secondary).lineSpacing(5)
             }
             VStack(alignment: .leading, spacing: 9) {
@@ -102,9 +116,19 @@ struct EarlyAccessRootView: View {
                     .disabled(license.busy || key.isEmpty)
                     .keyboardShortcut(.defaultAction)
                     .accessibilityIdentifier("outloud-activate")
-                Link("Get a license", destination: website)
+                if !license.continuation.isEmpty {
+                    Button("Continue monthly…") {
+                        selectedPlan = ""
+                        consent = false
+                        inputError = ""
+                        selectingPlan = true
+                    }.disabled(license.busy || key.isEmpty)
+                        .sheet(isPresented: $selectingPlan) { monthlyOptions }
+                } else {
+                Link("Purchase license", destination: website)
                     .font(AppFont.ui(13, weight: .medium)).padding(.horizontal, 17).padding(.vertical, 11)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(EarlyPalette.border))
+                }
             }
             if !inputError.isEmpty {
                 Label(inputError, systemImage: "exclamationmark.circle").font(AppFont.ui(12)).foregroundStyle(Color(red: 0.96, green: 0.67, blue: 0.53))
@@ -113,11 +137,51 @@ struct EarlyAccessRootView: View {
                 Text(license.message).font(AppFont.ui(12)).foregroundStyle(EarlyPalette.secondary).lineSpacing(4)
             }
             Divider().overlay(EarlyPalette.border)
-            Text("Add your key to see the launch countdown. The full workspace arrives through an app update. Your first year starts then.")
+            HStack(spacing: 16) {
+                Button("Create your first project") { draftStore = WorkspaceStore() }.buttonStyle(.plain)
+                if !draftID.isEmpty {
+                    Button("Preview invitation…") { previewStore = WorkspaceStore() }.buttonStyle(.link)
+                }
+            }
+            Text("Save a draft on this Mac before activation. Research requires paid access and costs up to 400 credits. Open the draft and confirm a refresh when you’re ready.")
                 .font(AppFont.ui(12)).foregroundStyle(EarlyPalette.secondary).lineSpacing(5)
             Link("Lost your key? Email us with your receipt.", destination: URL(string: "mailto:wirebuilds@icloud.com")!)
                 .font(AppFont.ui(11)).foregroundStyle(EarlyPalette.mint)
         }.padding(.vertical, 4)
+    }
+    private var monthlyOptions: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Continue with Outloud · Test mode").font(AppFont.ui(21, weight: .semibold))
+            Text("Access starts after payment. Keep your key, projects and purchased credits. If you go over the project limit, choose which projects can run research.")
+            Picker("Monthly plan", selection: $selectedPlan) {
+                Text("Choose a plan").tag("")
+                ForEach(license.continuation.keys.sorted(), id: \.self) { id in
+                    if let plan = license.continuation[id] {
+                        Text("\(plan.name) · \(plan.price) per month").tag(id)
+                    }
+                }
+            }.onChange(of: selectedPlan) { _, _ in consent = false }
+            if let plan = license.continuation[selectedPlan] {
+                Text("Saved projects · \(plan.projects.map(String.init) ?? "Unlimited")    Shared monthly credits · \(plan.credits)")
+                Text("Included credits expire each month. Cancel renewal in License & Plan. After checkout, activate again using this key.")
+                Toggle("I agree to pay \(plan.price) each month until I cancel.", isOn: $consent)
+            }
+            if !inputError.isEmpty { Text(inputError).foregroundStyle(.orange) }
+            HStack {
+                Button("Cancel") { selectingPlan = false }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button("Open test checkout") {
+                    Task {
+                        do {
+                            let url = try await license.continueFounder(key, plan: selectedPlan)
+                            guard NSWorkspace.shared.open(url) else { throw URLError(.badURL) }
+                            selectingPlan = false
+                            inputError = ""
+                        } catch { inputError = "Couldn’t open checkout. Check for a pending order or contact support." }
+                    }
+                }.buttonStyle(AppButtonStyle()).disabled(!consent || selectedPlan.isEmpty)
+            }
+        }.padding(28).frame(width: 490).font(AppFont.ui(14)).disabled(license.busy)
     }
     private var countdown: some View {
         VStack(alignment: .leading, spacing: 30) {
@@ -173,5 +237,173 @@ struct EarlyAccessRootView: View {
         }
         inputError = ""
         Task { await license.activate(formatted); if license.hasReservation { key = "" } }
+    }
+}
+
+struct LockedResearchSheet: View {
+    let store: WorkspaceStore
+    let activated: Bool
+    @AppStorage("outloud.previewDraft") private var draftID = ""
+    @AppStorage("outloud.previewPending") private var pending = ""
+    @AppStorage("outloud.previewClaimCost") private var confirmed = 0
+    @State private var proof = ""
+    @State private var report: ResearchClient.LockedSummary?
+    @State private var message: String?
+    @State private var busy = false
+    @State private var removing = false
+    @State private var polling: Task<Void, Never>?
+    @Environment(\.dismiss) private var dismiss
+    private var id: UUID? { UUID(uuidString: pending.isEmpty ? draftID : pending) }
+    private var draft: Project? { store.projects.first { $0.id == id } }
+    private var license: LicenseController { LicenseController.shared }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack {
+                Label("Research preview", systemImage: "lock").font(AppFont.ui(18, weight: .semibold))
+                Spacer()
+                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+            }
+            if let draft { Text(draft.name).font(AppFont.ui(14, weight: .medium)) }
+            if let report {
+                ForEach(["conversations", "competitors", "for_you"], id: \.self) { key in
+                    HStack {
+                        Text(key.replacingOccurrences(of: "_", with: " ").capitalized)
+                        Spacer()
+                        Text(report.sections.contains(key) ? "Ready" :
+                            ["pending", "running"].contains(report.status) ? "Checking" : "Below target")
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                if let expires = report.expires {
+                    Text("Preview expires " + Date(timeIntervalSince1970: Double(expires)).formatted())
+                        .foregroundStyle(.secondary)
+                }
+                if report.credits > 0 {
+                    Text("Unlock for \(report.credits) credits. Only qualifying sections count. Included credits are used first, then purchased credits. Research won’t run again.")
+                    if activated {
+                        Button("Unlock for \(report.credits) credits") { unlock(report.credits) }
+                            .buttonStyle(AppButtonStyle()).disabled(draft?.remoteResearchID != nil || draft == nil)
+                    } else {
+                        Link("Purchase license", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
+                        Button("Activate license") { dismiss() }.buttonStyle(AppButtonStyle())
+                    }
+                } else if ["failed", "partial", "complete"].contains(report.status) {
+                    Text("No section met the target. No credits were charged. Your draft is saved.")
+                }
+            } else if pending.isEmpty {
+                Text("An invitation covers one attempt for this draft. We’ll send the brief for research. Results stay locked until you activate and confirm up to 400 credits. The invitation expires 48 hours after issue.")
+                SecureField("Preview invitation", text: $proof).textFieldStyle(.roundedBorder)
+                Button("Start invited preview") { load(start: true) }.buttonStyle(AppButtonStyle())
+                    .disabled(proof.count < 43 || draft == nil || activated)
+            }
+            if busy { ProgressView().controlSize(.small) }
+            if !pending.isEmpty && report == nil && confirmed > 0 {
+                Text("An unlock was interrupted. Activate the same license to recover it. A completed unlock never charges twice.")
+            }
+            if let message { Text(message).foregroundStyle(.secondary) }
+            if !pending.isEmpty && !busy {
+                HStack {
+                    Button("Check status") { load(start: false) }
+                    if activated && confirmed > 0 && report == nil {
+                        Button("Recover unlock · \(confirmed) credits") { unlock(confirmed) }
+                    }
+                    Spacer()
+                    if confirmed == 0 || report != nil {
+                        Button("Delete preview…", role: .destructive) { removing = true }
+                    }
+                }
+            }
+        }
+        .font(AppFont.ui(13)).fixedSize(horizontal: false, vertical: true)
+        .padding(28).frame(width: 480).disabled(busy).interactiveDismissDisabled(busy)
+        .onAppear {
+            if let id, !pending.isEmpty {
+                proof = license.previewProof(for: id) ?? ""
+                load(start: false)
+            }
+        }
+        .onDisappear { polling?.cancel() }
+        .alert("Delete the locked preview?", isPresented: $removing) {
+            Button("Cancel", role: .cancel) {}
+            Button("Delete preview", role: .destructive) { remove() }
+        } message: {
+            Text("Your draft stays on this Mac. Deleting the preview doesn’t restore your invitation.")
+        }
+    }
+
+    private func load(start: Bool) {
+        guard let id, !busy else { return }
+        polling?.cancel()
+        busy = true
+        message = nil
+        polling = Task {
+            defer { if !Task.isCancelled { busy = false } }
+            do {
+                let client = try ResearchClient()
+                if start {
+                    guard let draft, draft.remoteResearchID == nil else { throw ResearchError.response }
+                    try license.keepPreview(proof, for: id)
+                }
+                let result = try await client.lockedSummary(proof, start: start ? draft : nil)
+                try Task.checkCancellation()
+                pending = id.uuidString
+                report = result
+                busy = false
+                while ["pending", "running"].contains(report?.status ?? "") {
+                    try await Task.sleep(for: .seconds(4))
+                    try Task.checkCancellation()
+                    let update = try await client.lockedSummary(proof)
+                    try Task.checkCancellation()
+                    report = update
+                }
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
+        }
+    }
+
+    private func unlock(_ credits: Int) {
+        guard let id, let index = store.projects.firstIndex(where: { $0.id == id }),
+              store.projects[index].remoteResearchID == nil else {
+            message = "Keep this draft separate from other research. Contact support for help."
+            return
+        }
+        confirmed = credits
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                let remote = try await ResearchClient().claimPreview(proof, credits: credits)
+                guard store.projects.indices.contains(index), store.projects[index].id == id else { throw ResearchError.response }
+                store.projects[index].remoteResearchID = remote
+                guard store.persist() else {
+                    store.projects[index].remoteResearchID = nil
+                    throw ResearchError.response
+                }
+                clear(id)
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    private func remove() {
+        guard let id else { return }
+        polling?.cancel()
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await ResearchClient().discardPreview(proof)
+                clear(id)
+            } catch { message = error.localizedDescription }
+        }
+    }
+
+    private func clear(_ id: UUID) {
+        license.clearPreview(for: id)
+        pending = ""
+        draftID = ""
+        confirmed = 0
+        dismiss()
     }
 }
