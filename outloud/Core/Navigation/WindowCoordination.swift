@@ -31,6 +31,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     var choosing: Bool
     var creating = false
     var preparing = false
+    var activating = false
 
     final class Coordinator: NSObject {
         var intendedMode: Int?
@@ -38,7 +39,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeNSView(context: Context) -> NSView { NSView() }
     func updateNSView(_ view: NSView, context: Context) {
-        let mode = preparing ? 3 : creating ? 2 : choosing ? 1 : 0
+        let mode = activating ? 4 : preparing ? 3 : creating ? 2 : choosing ? 1 : 0
         let coordinator = context.coordinator
         coordinator.intendedMode = mode
         DispatchQueue.main.async {
@@ -71,7 +72,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
             let old = ProjectWindowMorph.transitionOrigin ?? window.frame
             window.contentMinSize = .zero
             window.contentMaxSize = NSSize(width: 10000, height: 10000)
-            let size = creating ? NSSize(width: 850, height: 720)
+            let size = activating ? NSSize(width: 476, height: 486) : creating ? NSSize(width: 850, height: 720)
                 : choosing ? NSSize(width: 520, height: 650) : NSSize(width: 1280, height: 820)
             var frame = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
             // SwiftUI reserves the hidden title-bar safe area around fixed content.
@@ -99,6 +100,7 @@ struct WorkspaceWindowMode: NSViewRepresentable {
                 for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
                     window.standardWindowButton(button)?.isHidden = choosing
                 }
+                if activating { window.standardWindowButton(.closeButton)?.isHidden = false }
                 window.isOpaque = !choosing
                 window.backgroundColor = choosing ? .clear : workspaceSurface
                 // Match the actual destination content rect, including the hidden

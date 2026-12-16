@@ -3,7 +3,8 @@ import SwiftUI
 enum WorkspaceSettingsSection: String, CaseIterable, Identifiable {
     case general = "General"
     case license = "License & Plan"
-    case usage = "Credits"
+    case usage = "Usage"
+    case billing = "Billing"
     case research = "Research"
     case privacy = "Privacy & Data"
     case help = "About"
@@ -14,6 +15,7 @@ enum WorkspaceSettingsSection: String, CaseIterable, Identifiable {
         case .license: "key"
         case .privacy: "hand.raised"
         case .research: "sparkle.magnifyingglass"
+        case .billing: "creditcard"
         case .usage: "gauge.with.dots.needle.50percent"
         case .help: "questionmark.circle"
         }

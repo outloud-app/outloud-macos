@@ -1,0 +1,64 @@
+import SwiftUI
+
+enum ActivationChoice: String, CaseIterable {
+    case license = "License", project = "New Project", purchase = "Purchase"
+    var icon: String {
+        switch self {
+        case .license: "key.fill"
+        case .project: "folder.fill.badge.plus"
+        case .purchase: "bag.fill"
+        }
+    }
+    var color: Color {
+        switch self {
+        case .license: Color(hex: 0x25B8B5)
+        case .project: Color(hex: 0xF18E59)
+        case .purchase: Color(hex: 0xEA6688)
+        }
+    }
+}
+
+struct ActivationChoices: View {
+    @Binding var choice: ActivationChoice
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var body: some View {
+        HStack(spacing: 12) {
+            ForEach(ActivationChoice.allCases, id: \.self) { option in
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.22)) { choice = option }
+                } label: {
+                    VStack(spacing: 9) {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: 13).fill(choice == option ? Color.mint.opacity(0.1) : Color.white.opacity(0.07))
+                            Image(systemName: option.icon).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white)
+                                .frame(width: 31, height: 31)
+                                .background(LinearGradient(colors: [.white.opacity(0.48), .clear, .black.opacity(0.12)], startPoint: .top, endPoint: .bottom))
+                                .background(option.color).clipShape(RoundedRectangle(cornerRadius: 9))
+                                .overlay(RoundedRectangle(cornerRadius: 9).stroke(.white.opacity(0.4)))
+                                .shadow(color: option.color.opacity(0.32), radius: 7, y: 3)
+                        }.frame(height: 71)
+                            .overlay(RoundedRectangle(cornerRadius: 13).stroke(choice == option ? Color.mint : .clear, lineWidth: 2))
+                        Text(option.rawValue).font(AppFont.ui(12, weight: .medium))
+                            .foregroundStyle(.white.opacity(choice == option ? 1 : 0.65))
+                    }.contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityAddTraits(choice == option ? .isSelected : [])
+            }
+        }
+    }
+}
+
+struct PurchaseShine: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var moving = false
+    var body: some View {
+        Text("Purchase Outloud").foregroundStyle(.white.opacity(0.72))
+            .overlay {
+                if !reduceMotion {
+                    LinearGradient(colors: [.clear,.white,.clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: 58).rotationEffect(.degrees(14)).offset(x: moving ? 125 : -125)
+                        .mask(Text("Purchase Outloud"))
+                        .onAppear { withAnimation(.easeInOut(duration: 2.25).delay(0.45).repeatForever(autoreverses: false)) { moving = true } }
+                }
+            }
+    }
+}

@@ -117,3 +117,7 @@ Window navigation uses live destination layouts with a continuous native backing
 ## Native source map
 
 Xcode mirrors the filesystem under outloud. App owns the scene, commands and shell. Core owns window movement, gestures and Keychain storage. Domain contains workspace models and navigation values. Data holds the versioned snapshot and research HTTP contracts. Features groups the main-actor WorkspaceStore, licensing controller, project editor, schedules, settings and research views by responsibility. Shared provides typography, colours, media and links. Keep resources and entitlement files at their original target paths. Run scripts/check-workspace.sh after model or persistence changes.
+
+## Customer sandbox
+
+Use the shared Outloud Sandbox scheme or double-click scripts/Open Outloud Sandbox.command on the configured QA Mac. See the backend docs/customer-acceptance.md for setup, the existing account, test payments, scheduled work and local website. Research records are fixtures. The normal outloud scheme keeps its development and archive configuration.

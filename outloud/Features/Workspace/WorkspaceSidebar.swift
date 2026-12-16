@@ -55,7 +55,8 @@ struct WorkspaceSidebar: View {
                             moreRow("Settings", symbol: "gearshape") { store.openSettings() }
                             moreRow("License & Plan", symbol: "key") { store.openSettings(.license) }
                             moreRow("Privacy & Data", symbol: "hand.raised") { store.openSettings(.privacy) }
-                            moreRow("Credits", symbol: WorkspaceSettingsSection.usage.symbol) { store.openSettings(.usage) }
+                            moreRow("Billing", symbol: "creditcard") { store.openSettings(.billing) }
+                            moreRow("Usage", symbol: WorkspaceSettingsSection.usage.symbol) { store.openSettings(.usage) }
                             moreRow("Research", symbol: WorkspaceSettingsSection.research.symbol) { store.openSettings(.research) }
                             Divider().padding(.vertical, 4)
                             moreRow("Help", symbol: "questionmark.circle") { NSWorkspace.shared.open(SupportLinks.help) }
@@ -72,7 +73,7 @@ struct WorkspaceSidebar: View {
             moreOpen = false
             action()
         } label: {
-            Label(name, systemImage: symbol).font(AppFont.ui(13, weight: .medium))
+            HStack(spacing: 10) { Image(systemName: symbol).frame(width: 19, height: 19); Text(name) }.font(AppFont.ui(13, weight: .medium))
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 9).padding(.vertical, 7)
                 .contentShape(Rectangle())
         }.buttonStyle(.plain)
@@ -92,22 +93,7 @@ struct WorkspaceSidebar: View {
             .buttonStyle(.plain).help(title).accessibilityLabel(title)
     }
     private func rowLabel(_ title: String, symbol: String, selected: Bool) -> some View {
-        HStack(spacing: 11) {
-            Group {
-                if symbol == "house" { HomeSidebarIcon() }
-                else { Image(systemName: symbol).font(.system(size: 15, weight: .medium)) }
-            }.frame(width: 19, height: 19)
-            if !collapsed {
-                Text(title).font(AppFont.ui(14, weight: .medium)).lineLimit(1)
-                Spacer(minLength: 0)
-                if title == "Saved", !store.savedReferences.isEmpty { Text("\(store.savedReferences.count)").font(AppFont.ui(11)).foregroundStyle(Palette.muted) }
-            }
-        }.foregroundStyle(Color(hex: 0x514D58))
-            .padding(.horizontal, 12).frame(maxWidth: .infinity, alignment: collapsed ? .center : .leading).frame(height: 37)
-            .background(selected ? Color.white.opacity(0.73) : .clear, in: RoundedRectangle(cornerRadius: 9))
-            .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(selected ? Color.white.opacity(0.85) : .clear))
-            .contentShape(RoundedRectangle(cornerRadius: 9))
-            .animation(.easeInOut(duration: 0.18), value: selected)
+        SidebarLabel(title: title, symbol: symbol, selected: selected, collapsed: collapsed, saved: store.savedReferences.count)
     }
 }
 
@@ -212,4 +198,3 @@ struct WorkspaceShellBackground: View {
         }.ignoresSafeArea()
     }
 }
-

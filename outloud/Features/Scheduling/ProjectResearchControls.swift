@@ -3,6 +3,9 @@ import SwiftUI
 struct ProjectResearchControls: View {
     let store: WorkspaceStore
     let id: String
+    var settings = false
+    @State private var proposed: ResearchClient.Schedule?
+    @State private var paused = false
     @State private var current: ResearchClient.Schedule?
     @State private var mode = "Manual"
     @State private var days = ["all": 7, "conversations": 7, "competitors": 7, "for_you": 3]
@@ -22,12 +25,12 @@ struct ProjectResearchControls: View {
     private func cost(_ key: String) -> Int { key == "all" ? 400 : key == "for_you" ? 100 : 150 }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 19) {
             Divider()
             HStack {
-                Text("Research schedule").font(AppFont.ui(16, weight: .semibold))
+                Text("Refresh").font(AppFont.ui(16, weight: .semibold))
                 Spacer()
-                Button("Shared credits") { store.openSettings(.usage) }.buttonStyle(.link)
+                Button("Usage") { store.openSettings(.usage) }.buttonStyle(.link)
             }
             if let current, current.active == false {
                 Text("This project is saved. Your plan limits how many projects can run research.")
@@ -42,16 +45,11 @@ struct ProjectResearchControls: View {
                         }
                 }
             } else if let current {
-                Text("All saved schedules · \(current.until_reset) credits before reset · \(current.month) over 30 days")
-                    .foregroundStyle(Palette.secondary)
-                if current.until_reset > current.included || current.month > current.allowance {
-                    Text("These schedules may exceed your shared included credits.").foregroundStyle(.orange)
-                }
                 if let reason = current.reason { Text(reason).foregroundStyle(.orange) }
                 if current.enabled || !current.intervals.isEmpty {
                     Picker("Refresh", selection: $mode) {
                         ForEach(["Manual", "Together", "Individually"], id: \.self) { Text($0) }
-                    }.pickerStyle(.segmented)
+                    }.pickerStyle(.segmented).labelsHidden()
                     ForEach(mode == "Together" ? ["all"] : mode == "Individually" ? lanes : [], id: \.self) { key in
                         HStack {
                             Text(label(key) + " · " + String(cost(key)) + " credits")
@@ -66,18 +64,39 @@ struct ProjectResearchControls: View {
                         }
                     }
                     if mode != "Manual" {
-                        Toggle("Allow scheduled research to spend purchased credits", isOn: $purchased)
-                        Text("Runs in \(timezone). No automatic card charges.").foregroundStyle(Palette.secondary)
+                        Divider()
+                        Toggle("Use purchased credits when needed", isOn: $purchased).toggleStyle(.switch)
+                        Toggle("Pause schedule", isOn: $paused).toggleStyle(.switch)
                     }
-                    ForEach(current.next_runs.keys.sorted(), id: \.self) { key in
-                        if let time = current.next_runs[key] {
-                            Text("Next \(label(key)) · \(Date(timeIntervalSince1970: Double(time)).formatted())")
-                        }
+                    let forecast = proposed ?? current
+                    HStack(spacing: 20) {
+                        forecastValue("Before reset", forecast.until_reset)
+                        forecastValue("Next 30 days", forecast.month)
+                        Spacer()
+                        Button("Save schedule") { confirming = true }.buttonStyle(AppButtonStyle(primary: true))
+                            .disabled((!current.enabled && !intervals.isEmpty) || (mode != "Manual" && intervals.isEmpty))
+                    }.padding(.vertical, 6)
+                    if forecast.until_reset > current.included || forecast.month > current.allowance {
+                        Label("These schedules may exceed your included credits.", systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
                     }
-                    Button("Save schedule") { confirming = true }.buttonStyle(AppButtonStyle())
-                        .disabled(!current.enabled && !intervals.isEmpty)
+                    DisclosureGroup("Activity & limits") {
+                        VStack(alignment: .leading, spacing: 12) {
+                            if let last = current.last_success { SettingValue("Last successful research", Date(timeIntervalSince1970: Double(last)).formatted()) }
+                            if current.paused == true { Text("Saved schedule paused") }
+                            else {
+                                ForEach(current.next_runs.keys.sorted(), id: \.self) { key in
+                                    if let time = current.next_runs[key] {
+                                        SettingValue("Next " + label(key), Date(timeIntervalSince1970: Double(time)).formatted())
+                                    }
+                                }
+                            }
+                            Text("All projects share credits. Estimates include every schedule. Viewing and Following are free. No automatic card charges.")
+                                .fixedSize(horizontal: false, vertical: true)
+                            Text("Time zone · " + timezone)
+                        }.padding(.top, 12).foregroundStyle(Palette.secondary)
+                    }
                 } else { Text("Manual refresh · Scheduling is paused.").foregroundStyle(Palette.secondary) }
-                HStack {
+                if !settings { HStack {
                     ForEach(lanes, id: \.self) { lane in
                         Button(label(lane) + " · " + String(cost(lane))) {
                             store.requestedSection = lane
@@ -85,22 +104,38 @@ struct ProjectResearchControls: View {
                         }.buttonStyle(AppButtonStyle()).help("Refresh " + label(lane))
                     }
                 }
-            }
+            } }
             if busy { ProgressView().controlSize(.small) }
             if let message {
                 Text(message).foregroundStyle(Palette.secondary)
                 Button("Reload") { Task { await load(save: false) } }.buttonStyle(.link)
             }
         }.font(AppFont.ui(13)).disabled(busy)
+            .task(id: String(describing: intervals.sorted { $0.key < $1.key }) + String(paused) + String(current != nil)) {
+                proposed = nil
+                guard let current, current.enabled, intervals != current.intervals || paused != (current.paused ?? false) else { return }
+                do {
+                    try await Task.sleep(for: .milliseconds(180))
+                    let estimate = try await ResearchClient().schedule(id, settings: .init(intervals: intervals, timezone: timezone, purchased: purchased, paused: paused), estimate: true)
+                    if !Task.isCancelled { proposed = estimate }
+                } catch { if !Task.isCancelled { message = "Estimate unavailable. Showing saved usage." } }
+            }
             .task(id: id) { await load(save: false) }
             .alert("Save this schedule?", isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
                 Button("Save") { Task { await load(save: true) } }
             } message: {
-                Text(intervals.isEmpty ? "Automatic research will stop." :
+                Text(paused && !intervals.isEmpty ? "Automatic research will pause until you resume it." : intervals.isEmpty ? "Automatic research will stop." :
                         "Allow up to \(intervals.keys.reduce(0) { $0 + cost($1) }) credits when all selected sections are due. " +
                         (purchased ? "Purchased credits may be used." : "Only included credits will be used."))
             }
+    }
+
+    private func forecastValue(_ label: String, _ value: Int) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(label).foregroundStyle(Palette.secondary)
+            Text(value.formatted() + " credits").font(AppFont.ui(16, weight: .semibold))
+        }
     }
 
     private func load(save: Bool, activate: Bool = false) async {
@@ -109,11 +144,13 @@ struct ProjectResearchControls: View {
         do {
             if activate { try await ResearchClient().chooseActiveProject(id) }
             let result = try await ResearchClient().schedule(id, settings: save ?
-                .init(intervals: intervals, timezone: timezone, purchased: !intervals.isEmpty && purchased) : nil)
+                .init(intervals: intervals, timezone: timezone, purchased: !intervals.isEmpty && purchased, paused: paused) : nil)
+            proposed = nil
             current = result
             message = nil
             mode = result.intervals.isEmpty ? "Manual" : result.intervals["all"] != nil ? "Together" : "Individually"
             purchased = result.purchased
+            paused = result.paused ?? false
             if !result.intervals.isEmpty {
                 for key in lanes + ["all"] { days[key] = result.intervals[key] ?? (key == "all" ? 7 : 0) }
             }

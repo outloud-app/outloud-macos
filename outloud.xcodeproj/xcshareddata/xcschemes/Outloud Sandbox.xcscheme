@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Scheme version="1.7">
+  <BuildAction parallelizeBuildables="YES" buildImplicitDependencies="YES">
+    <BuildActionEntries>
+      <BuildActionEntry buildForTesting="YES" buildForRunning="YES" buildForProfiling="NO" buildForArchiving="NO" buildForAnalyzing="YES"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="1845B31730936602000910AC" BuildableName="outloud.app" BlueprintName="outloud" ReferencedContainer="container:outloud.xcodeproj"/></BuildActionEntry>
+    </BuildActionEntries>
+  </BuildAction>
+  <LaunchAction buildConfiguration="Debug" selectedDebuggerIdentifier="Xcode.DebuggerFoundation.Debugger.LLDB" selectedLauncherIdentifier="Xcode.DebuggerFoundation.Launcher.LLDB" launchStyle="0" useCustomWorkingDirectory="NO">
+    <PreActions>
+      <ExecutionAction ActionType="Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction">
+        <ActionContent title="Start local fixture services" scriptText="&quot;$SRCROOT/scripts/start-sandbox.sh&quot;">
+          <EnvironmentBuildable><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="1845B31730936602000910AC" BuildableName="outloud.app" BlueprintName="outloud" ReferencedContainer="container:outloud.xcodeproj"/></EnvironmentBuildable>
+        </ActionContent>
+      </ExecutionAction>
+    </PreActions>
+    <BuildableProductRunnable runnableDebuggingMode="0"><BuildableReference BuildableIdentifier="primary" BlueprintIdentifier="1845B31730936602000910AC" BuildableName="outloud.app" BlueprintName="outloud" ReferencedContainer="container:outloud.xcodeproj"/></BuildableProductRunnable>
+    <EnvironmentVariables>
+      <EnvironmentVariable key="OUTLOUD_CUSTOMER_LAB" value="1" isEnabled="YES"/>
+      <EnvironmentVariable key="OUTLOUD_TEST_LICENSING" value="1" isEnabled="YES"/>
+      <EnvironmentVariable key="OUTLOUD_LICENSE_API_URL" value="http://127.0.0.1:48734" isEnabled="YES"/>
+      <EnvironmentVariable key="OUTLOUD_RESEARCH_API_URL" value="http://127.0.0.1:48735" isEnabled="YES"/>
+    </EnvironmentVariables>
+  </LaunchAction>
+</Scheme>

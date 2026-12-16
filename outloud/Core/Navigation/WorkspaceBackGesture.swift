@@ -53,7 +53,7 @@ struct WorkspaceBackGesture: NSViewRepresentable {
 
         func handle(_ event: NSEvent) -> NSEvent? {
             guard event.type == .scrollWheel, let configuration, configuration.enabled,
-                  let window = view?.window, window.isKeyWindow, window.attachedSheet == nil,
+                  let window = view?.window, window.isKeyWindow, window.attachedSheet == nil, !(window.firstResponder is NSTextView),
                   event.window == nil || window === event.window else {
                 reset()
                 return event

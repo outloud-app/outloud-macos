@@ -58,6 +58,11 @@ final class WorkspaceStore {
                     .appendingPathComponent("Outloud", isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 fileURL = directory.appendingPathComponent("workspace-v1.json")
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["OUTLOUD_CUSTOMER_LAB"] == "1" {
+                    fileURL = directory.appendingPathComponent("sandbox-workspace-v1.json")
+                }
+                #endif
             } catch { persistenceError = "Your workspace couldn't be opened: \(error.localizedDescription)" }
         }
         if let fileURL, FileManager.default.fileExists(atPath: fileURL.path) {
@@ -473,7 +478,18 @@ final class WorkspaceStore {
     var requestedSection: String?
     var confirmResearch = false
     func refreshResearch(retry: Bool = true, attachOnly: Bool = false, confirmed: Bool = false) {
-        if retry && !confirmed { requestedSection = nil; confirmResearch = true; return }
+        if retry && !confirmed {
+            requestedSection = nil
+            guard let project, let remote = project.remoteResearchID else { confirmResearch = true; return }
+            Task {
+                let saved = try? await ResearchClient().schedule(remote)
+                guard selectedProjectID == project.id, !showSettings else { return }
+                if let saved, saved.enabled, saved.paused != true, !saved.intervals.isEmpty {
+                    refreshResearch(retry: false, attachOnly: true)
+                } else { confirmResearch = true }
+            }
+            return
+        }
         let section = confirmed ? requestedSection : nil
         requestedSection = nil
         guard let project, !project.isExample, researchingProjectID != project.id else { return }

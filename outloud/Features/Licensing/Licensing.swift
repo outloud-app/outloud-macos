@@ -25,6 +25,9 @@ private struct LicenseReply: Decodable {
 
 enum LicenseEnvironment {
     static var mode: String {
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["OUTLOUD_CUSTOMER_LAB"] == "1" { return "test" }
+        #endif
         if let configured = Bundle.main.object(forInfoDictionaryKey: "OutloudLicenseEnvironment") as? String { return configured }
         #if DEBUG
         return "test"
@@ -56,6 +59,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
     private(set) var message = "Enter the key from your license file."
     private var endpoint: URL? {
         #if DEBUG
+        if ProcessInfo.processInfo.environment["OUTLOUD_CUSTOMER_LAB"] == "1" { return URL(string: "http://127.0.0.1:48734") }
         if let value = ProcessInfo.processInfo.environment["OUTLOUD_LICENSE_API_URL"],
            let url = URL(string: value), ["https", "http"].contains(url.scheme ?? "") { return url }
         if Bundle.main.object(forInfoDictionaryKey: "OutloudLicenseServerURL") == nil {
@@ -66,7 +70,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
               let url = URL(string: value), url.scheme == "https" else { return nil }
         return url
     }
-    private var deviceID: String {
+    var deviceID: String {
         var storageKey = "OutloudLicenseDeviceID"
         #if DEBUG
         if ProcessInfo.processInfo.environment["OUTLOUD_QA_MODE"] == "1" { storageKey += ".qa" }
@@ -205,5 +209,35 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
         hasReservation = false
         unlocked = false
         message = "Enter the key from your license file."
+    }
+}
+
+extension LicenseController {
+    struct History: Decodable {
+        let entries: [Payment]
+        struct Payment: Decodable {
+            let title, status: String
+            let date, pence: Int
+            let receipt: URL?
+        }
+    }
+    struct Order: Decodable { let state: String }
+
+    func history() async throws -> History { try await account("history", [:]) }
+    func order(_ operation: UUID, cancel: Bool = false) async throws -> Order {
+        try await account("status", ["operation": operation.uuidString, "cancel": cancel])
+    }
+    private func account<T: Decodable>(_ action: String, _ fields: [String: Any]) async throws -> T {
+        guard let endpoint, unlocked, let token = LicenseKeychain.read() else { throw LicenseError.configuration }
+        var request = URLRequest(url: endpoint.appending(path: "v1/billing/" + action))
+        request.httpMethod = "POST"
+        request.timeoutInterval = 20
+        request.httpBody = try JSONSerialization.data(withJSONObject: fields.merging(["device_token": token]) { _, new in new })
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        let (data, response) = try await Self.session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
+              (try JSONSerialization.jsonObject(with: data) as? [String: Any])?["environment"] as? String == LicenseEnvironment.mode
+        else { throw LicenseError.response }
+        return try JSONDecoder().decode(T.self, from: data)
     }
 }

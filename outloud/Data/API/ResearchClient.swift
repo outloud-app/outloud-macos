@@ -40,7 +40,7 @@ struct ResearchClient {
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         if researchContract { request.setValue("1", forHTTPHeaderField: "X-Outloud-Research-Contract") }
         if let invitation {
-            guard ["desktop/preview", "desktop/preview/claim"].contains(path),
+            guard ["desktop/preview", "desktop/preview/claim", "desktop/preview/register"].contains(path),
                   invitation.range(of: "^[A-Za-z0-9_-]{43,128}$", options: .regularExpression) != nil
             else { throw ResearchError.rejected("Check the preview invitation and try again.") }
             request.setValue(invitation, forHTTPHeaderField: "X-Outloud-Preview")
@@ -119,6 +119,13 @@ struct ResearchClient {
         return reply.id
     }
 
+    func registerPreview(_ proof: String, installation: String) async throws {
+        struct Registration: Decodable { let registered: Bool }
+        let reply: Registration = try await request("desktop/preview/register",
+            body: JSONEncoder().encode(["installation": installation]), researchContract: true, invitation: proof)
+        guard reply.registered else { throw ResearchError.response }
+    }
+
     struct LockedSummary: Decodable {
         let status: String
         let credits: Int
@@ -155,13 +162,15 @@ struct ResearchClient {
         let intervals: [String: Int]
         let timezone: String
         let purchased: Bool
+        var paused = false
     }
     struct Schedule: Decodable {
         let intervals, next_runs: [String: Int]
         let timezone: String
         let purchased, enabled: Bool
         let active: Bool?
-        let choices_left: Int?
+        let choices_left, last_success, project_month, project_until: Int?
+        let paused: Bool?
         let month, until_reset, included, allowance: Int
         let reason: String?
     }
@@ -170,9 +179,9 @@ struct ResearchClient {
         let _: Created = try await request("desktop/projects/" + id + "/activate", body: Data("{}".utf8), researchContract: true)
     }
 
-    func schedule(_ id: String, settings: ScheduleInput? = nil) async throws -> Schedule {
+    func schedule(_ id: String, settings: ScheduleInput? = nil, estimate: Bool = false) async throws -> Schedule {
         guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
-        return try await request("desktop/projects/" + id + "/schedule", body: try settings.map { try JSONEncoder().encode($0) }, researchContract: true)
+        return try await request("desktop/projects/" + id + (estimate ? "/estimate" : "/schedule"), body: try settings.map { try JSONEncoder().encode($0) }, researchContract: true)
     }
 
     func delete(_ id: String, name: String) async throws {
@@ -190,7 +199,9 @@ struct ResearchClient {
 
     struct ResearchUsage: Decodable {
         let plan: String?
-        let access_ends_at: String?
+        let access_ends_at, access_starts_at: String?
+        let spent, month, until_reset: Int?
+        let costs: [String: Int]?
         let period_start: String
         let recorded_sessions: Int
         let last_model: String?
@@ -201,6 +212,8 @@ struct ResearchClient {
         let activity: [Activity]?
         struct Activity: Decodable {
             let project, lane: String
+            let name: String?
+            let scheduled: Bool?
             let amount, recorded: Int
         }
     }

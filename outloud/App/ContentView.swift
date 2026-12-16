@@ -12,7 +12,10 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var store: WorkspaceStore
 
-    init() {
+    @State private var pendingOpening: UUID?
+
+    init(opening: UUID? = nil) {
+        _pendingOpening = State(initialValue: opening)
         #if DEBUG
         let previewing = ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_PATH"] != nil
             && ProcessInfo.processInfo.environment["OUTLOUD_PREVIEW_REAL_DATA"] != "1"
@@ -66,9 +69,12 @@ struct ContentView: View {
             else if page.hasSuffix("conversations") { workspace.page = .conversations }
             else { workspace.page = .discover }
         }
+        if let name = ProcessInfo.processInfo.environment["OUTLOUD_SETTINGS_CAPTURE"],
+           let option = WorkspaceSettingsSection(rawValue: name) { workspace.openSettings(option) }
         _store = State(initialValue: workspace)
         #else
-        _store = State(initialValue: WorkspaceStore())
+        let workspace = WorkspaceStore()
+        _store = State(initialValue: workspace)
         #endif
     }
 
@@ -76,18 +82,31 @@ struct ContentView: View {
         ZStack {
             if store.showProjectForm {
                 ProjectForm(store: store, expansion: projectExpansion, onClose: { store.showProjectForm = false })
-            } else if store.area == .projects { ProjectWelcomeView(store: store, expansion: projectExpansion) }
+            } else if (store.area == .projects && !store.showSettings) { ProjectWelcomeView(store: store, expansion: projectExpansion) }
             else { workspace }
         }
 
         #if DEBUG
         .task { await checkWindowTransitionsIfRequested() }
         #endif
+        .onAppear {
+            if let pendingOpening {
+                self.pendingOpening = nil
+                store.selectProject(pendingOpening)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard store.area != .projects, !store.showSettings, !store.showProjectForm,
+                  store.project?.remoteResearchID != nil, store.researchingProjectID == nil,
+                  !store.confirmResearch else { return }
+            store.refreshResearch(retry: false, attachOnly: true)
+        }
         .alert("Refresh this project?", isPresented: $store.confirmResearch) {
             Button("Cancel", role: .cancel) {}
+            Button("Set up automatic research…") { store.openSettings(.research) }
             Button(store.requestedSection == nil ? "Refresh for up to 400 credits" : store.requestedSection == "for_you" ? "Refresh for 100 credits" : "Refresh for 150 credits") { store.refreshResearch(confirmed: true) }
         } message: {
-            Text("Conversations and Competitors cost 150 credits each. For You costs 100. Only sections with at least 15 qualifying originals are charged. Included credits are used first, then purchased credits.")
+            Text("Only qualifying sections count. Included credits are used first.")
         }
         .task { await store.cacheProjectIcons(); await store.cacheSourceAvatars() }
         // AppKit owns the outer frame. Changing SwiftUI's size constraints here
@@ -98,31 +117,32 @@ struct ContentView: View {
         // Children extend into the hidden title bar. The native window masks its
         // own edges; clipping this container cuts off the X and toolbar controls.
         .allowsHitTesting(!ProjectWindowMorph.sizing.isTransitioning)
-        .frame(minWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? (store.area == .projects || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 1180),
+        .frame(minWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? ((store.area == .projects && !store.showSettings) || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 1180),
                maxWidth: ProjectWindowMorph.sizing.fixedSize?.width ?? .infinity,
-               minHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? (store.area == .projects || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 740),
+               minHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? ((store.area == .projects && !store.showSettings) || store.showProjectForm || ProjectWindowMorph.sizing.isTransitioning ? 0 : 740),
                maxHeight: ProjectWindowMorph.sizing.fixedSize?.height ?? .infinity)
         .background { if store.showProjectForm && store.preparingProjectID == nil { Palette.background.ignoresSafeArea() } }
-        .modifier(WorkspaceWindowBackground(showingStarter: store.area == .projects && !store.showProjectForm))
+        .modifier(WorkspaceWindowBackground(showingStarter: (store.area == .projects && !store.showSettings) && !store.showProjectForm))
         .foregroundStyle(Palette.text)
-        .preferredColorScheme((store.area == .projects && !store.showProjectForm) || store.preparingProjectID != nil ? nil : .light)
-        .background(WorkspaceWindowMode(choosing: store.area == .projects || store.showProjectForm || store.preparingProjectID != nil,
+        .preferredColorScheme(((store.area == .projects && !store.showSettings) && !store.showProjectForm) || store.preparingProjectID != nil ? nil : .light)
+        .background(WorkspaceWindowMode(choosing: (store.area == .projects && !store.showSettings) || store.showProjectForm || store.preparingProjectID != nil,
                                         creating: store.showProjectForm && store.preparingProjectID == nil,
                                         preparing: store.preparingProjectID != nil))
-        .focusedSceneValue(\.outloudHasProject, store.area != .projects && !store.showProjectForm && store.preparingProjectID == nil)
+        .focusedSceneValue(\.outloudHasProject, !store.showProjectForm && store.preparingProjectID == nil)
         .onChange(of: store.preparingProjectID) { previous, next in
             if previous != nil, next == nil, store.isHydrating { SetupFeedback.complete() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .outloudCloseProject)) { _ in store.closeProject() }
         .onReceive(NotificationCenter.default.publisher(for: .outloudShowSettings)) { _ in
-            guard store.area != .projects, !store.showProjectForm, store.preparingProjectID == nil else { return }
+            guard !store.showProjectForm, store.preparingProjectID == nil else { return }
             store.openSettings()
         }
         .onReceive(NotificationCenter.default.publisher(for: .outloudWorkspaceAction)) { note in
-            guard store.area != .projects, !store.showProjectForm, store.preparingProjectID == nil, let action = note.object as? String else { return }
+            guard !store.showProjectForm, store.preparingProjectID == nil, let action = note.object as? String else { return }
             switch action {
             case "home": store.showHome()
-            case "back": store.goBack()
+            case "back":
+                if NSApp.keyWindow?.attachedSheet == nil && !(NSApp.keyWindow?.firstResponder is NSTextView) { store.goBack() }
             case "search": store.showGlobalSearch = true
             case "refresh": store.refreshResearch()
             case "reference": store.showImportForm = true
@@ -148,7 +168,9 @@ struct ContentView: View {
 
     @ViewBuilder private var workspace: some View {
         if store.showSettings {
-            WorkspaceSettings(section: $store.settingsSection, projects: store.projects, onBack: { store.goBack() })
+            WorkspaceSettings(section: $store.settingsSection, store: store, onBack: { store.goBack() })
+                .background(WorkspaceBackGesture(enabled: !store.showProjectForm,
+                    onUpdate: { backSwipe = $0 }, onBack: { store.goBack() }).allowsHitTesting(false))
                 .frame(minWidth: 1180, minHeight: 740)
                 .background(WorkspaceShellBackground())
                 .ignoresSafeArea(.container, edges: .top)
@@ -178,7 +200,7 @@ struct ContentView: View {
                         NativeResearchSkeleton()
                     } else if store.area == .home || showingDiscover {
                         ResearchDiscoverView(store: store)
-                    } else if store.area == .projects {
+                    } else if (store.area == .projects && !store.showSettings) {
                         ProjectsView(store: store)
                     } else if store.page == .studio || store.editingDraftID != nil {
                         StudioComingSoonView()

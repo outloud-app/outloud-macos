@@ -1,0 +1,58 @@
+import SwiftUI
+
+struct SettingsPanel<Content: View>: View {
+    let title: String
+    let icon: String
+    @ViewBuilder var content: () -> Content
+    init(_ title: String, _ icon: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.icon = icon
+        self.content = content
+    }
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).foregroundStyle(Palette.mint)
+                    .frame(width: 30, height: 30).background(Palette.mint.opacity(0.09), in: Circle())
+                Text(title).font(AppFont.ui(16, weight: .semibold))
+            }
+            content()
+        }.frame(maxWidth: .infinity, alignment: .leading).padding(22)
+            .background(Palette.conversationPaper.opacity(0.75), in: RoundedRectangle(cornerRadius: 17))
+            .overlay(RoundedRectangle(cornerRadius: 17).strokeBorder(Palette.border.opacity(0.68)))
+    }
+}
+
+struct SettingValue: View {
+    let label, value: String
+    init(_ label: String, _ value: String) { self.label = label; self.value = value }
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            Text(label).foregroundStyle(Palette.secondary)
+            Spacer(minLength: 12)
+            Text(value).font(AppFont.ui(14, weight: .medium)).multilineTextAlignment(.trailing).monospacedDigit()
+        }
+    }
+}
+
+extension WorkspaceSettingsSection {
+    var subtitle: String {
+        switch self {
+        case .general: "Personalise the way Outloud feels on this Mac."
+        case .license: "Your access, project limits and activation."
+        case .usage: "One shared balance for research across your projects."
+        case .billing: "Add credits, find receipts and manage payments."
+        case .research: "Choose when Outloud looks for new opportunities."
+        case .privacy: "Manage your projects and the data behind them."
+        case .help: "An independent Mac app by Jimmy Wire."
+        }
+    }
+}
+
+extension ResearchClient.ResearchUsage {
+    var available: Int { (included ?? 0) + (purchased ?? 0) }
+    var resetLabel: String {
+        guard let reset else { return "Unavailable" }
+        return Date(timeIntervalSince1970: Double(reset)).formatted(date: .abbreviated, time: .shortened)
+    }
+}

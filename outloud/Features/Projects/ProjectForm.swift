@@ -4,6 +4,7 @@ struct ProjectForm: View {
     @Bindable var store: WorkspaceStore
     var existingProject: Project? = nil
     var draftOnly = false
+    var onDraft: ((UUID) -> Void)? = nil
     var expansion: Namespace.ID? = nil
     var onClose: (() -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
@@ -326,11 +327,11 @@ struct ProjectForm: View {
             Text("Audience: \(audience)").font(.system(size: 12)).foregroundStyle(ink.opacity(0.6))
             Text(description).font(.system(size: 13)).foregroundStyle(ink.opacity(0.65)).lineSpacing(4).lineLimit(5)
             if existingProject == nil {
-                Text("Paid research · Up to 400 credits. Only sections with 15 or more qualifying originals are charged.")
+                Text(draftOnly ? "Results stay locked until activation. Unlocking costs up to 400 credits." : "Research costs up to 400 credits for qualifying sections.")
                     .font(AppFont.ui(12)).foregroundStyle(ink.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 17) {
-                Button(draftOnly ? "Save draft" : existingProject == nil ? "Create Project" : "Save Changes") { saveProject() }.buttonStyle(SetupButtonStyle(primary: true)).disabled(!validDetails)
+                Button(draftOnly ? "Create Project" : existingProject == nil ? "Create Project" : "Save Changes") { saveProject() }.buttonStyle(SetupButtonStyle(primary: true)).disabled(!validDetails)
                 Button("Refine profile") { manualEntry = true; question = 0 }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(ink.opacity(0.5))
             }
         }
@@ -429,6 +430,7 @@ struct ProjectForm: View {
             if !store.addProject(name: name, description: description, audience: audience, website: normalizedWebsite, color: color, platform: productPlatform, status: launchStatus, keywords: ResearchKeywords.parse(keywords), competitors: CompetitorNames.parse(competitors), iconURL: iconURL, iconData: iconData, prepareWorkspace: !draftOnly) {
                 metadataError = store.persistenceError
             } else if draftOnly {
+                if let id = store.selectedProjectID, let onDraft { onDraft(id); return }
                 if let id = store.selectedProjectID, (UserDefaults.standard.string(forKey: "outloud.previewPending") ?? "").isEmpty {
                     UserDefaults.standard.set(id.uuidString, forKey: "outloud.previewDraft")
                 }
@@ -479,7 +481,8 @@ struct OSLogo: View {
     let platform: String
     var body: some View {
         Group {
-            if platform == "iOS" || platform == "Mac" { Image(systemName: "apple.logo").resizable().scaledToFit() }
+            if ["iOS", "Mac", "watchOS", "visionOS", "tvOS"].contains(platform) { Image(systemName: "apple.logo").resizable().scaledToFit() }
+            else if platform == "ChromeOS" { ChromeBadge() }
             else if platform == "Web" { Image(systemName: "globe").resizable().scaledToFit() }
             else if platform == "Linux" { Image("OSLinux").resizable().scaledToFit() }
             else if ["Android", "Windows", "HarmonyOS"].contains(platform) { Image("OS" + platform).renderingMode(.template).resizable().scaledToFit() }
@@ -495,7 +498,8 @@ struct SetupPlatformBadge: View {
         case "iOS": Color(hex: 0x202124)
         case "Android": Color(hex: 0x15352D)
         case "Web": Color(hex: 0x4A7BE8)
-        case "Mac": Color(hex: 0x202124)
+        case "Mac", "watchOS", "visionOS", "tvOS": Color(hex: 0x202124)
+        case "ChromeOS": Color.white
         case "Windows": Color(hex: 0x0078D4)
         case "Linux": Color(hex: 0xFFF2BF)
         case "HarmonyOS": Color(hex: 0x0A59F7)
@@ -549,6 +553,11 @@ private struct OtherPlatformSelector: NSViewRepresentable {
             let menu = NSMenu(); menu.font = .systemFont(ofSize: 14); menu.minimumWidth = 260
             for name in ["tvOS", "watchOS", "visionOS", "ChromeOS", "Other"] {
                 let item = NSMenuItem(title: name, action: #selector(pick(_:)), keyEquivalent: "")
+                if name != "Other" {
+                    let renderer = ImageRenderer(content: SetupPlatformBadge(platform: name, size: 20).padding(2))
+                    renderer.scale = 2
+                    item.image = renderer.nsImage
+                }
                 item.target = self; menu.addItem(item)
             }
             menu.popUp(positioning: nil, at: NSPoint(x: 0, y: 0), in: self)
@@ -594,5 +603,18 @@ enum SetupFeedback {
     static func complete() {
         selection()
         if UserDefaults.standard.object(forKey: "setupSound") as? Bool ?? true { completionSound?.stop(); completionSound?.play() }
+    }
+}
+
+private struct ChromeBadge: View {
+    var body: some View {
+        ZStack {
+            Circle().fill(AngularGradient(stops: [
+                .init(color: .red, location: 0), .init(color: .red, location: 0.333),
+                .init(color: .yellow, location: 0.333), .init(color: .yellow, location: 0.666),
+                .init(color: .green, location: 0.666), .init(color: .green, location: 1)
+            ], center: .center, startAngle: .degrees(-150), endAngle: .degrees(210)))
+            Circle().fill(.blue).overlay(Circle().stroke(.white, lineWidth: 1)).scaleEffect(0.45)
+        }
     }
 }

@@ -13,6 +13,9 @@ struct ProjectWelcomeView: View {
     @State private var deletionName = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var expansion: Namespace.ID? = nil
+    var lockedProject: Project? = nil
+    var openPreview: (() -> Void)? = nil
+    var activate: (() -> Void)? = nil
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.colorScheme) private var systemScheme
     var body: some View {
@@ -26,10 +29,20 @@ struct ProjectWelcomeView: View {
             HStack {
                 Text("Recent projects").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
                 Spacer()
-                Text("\(store.projects.count)").font(.system(size: 11)).foregroundStyle(.tertiary)
+                Text("\(lockedProject == nil ? store.projects.count : 1)").font(.system(size: 11)).foregroundStyle(.tertiary)
             }.padding(.horizontal, 4).padding(.bottom, 10)
             ScrollView {
                 VStack(spacing: 2) {
+                    if let lockedProject, let openPreview {
+                        Button(action: openPreview) {
+                            HStack(spacing: 12) {
+                                ProjectIdentityIcon(project: lockedProject, size: 34, launcher: true)
+                                Text(lockedProject.name).font(.system(size: 14, weight: .medium)).lineLimit(1)
+                                Spacer()
+                                Image(systemName: "lock.fill").foregroundStyle(.secondary)
+                            }.padding(10).contentShape(Rectangle())
+                        }.buttonStyle(RecentProjectButtonStyle())
+                    } else {
                     ForEach(store.projects) { project in
                         RecentProjectRow(project: project, open: {
                             if previewID == project.id.uuidString {
@@ -55,12 +68,18 @@ struct ProjectWelcomeView: View {
                             Text("No recent projects").font(.system(size: 13))
                         }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 54)
                     }
+                    }
                 }.padding(6).animation(reduceMotion ? nil : .spring(response: 0.52, dampingFraction: 0.84), value: store.projects.map(\.id))
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background((systemScheme == .dark ? Color.black.opacity(0.12) : Color.white.opacity(0.22)), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(systemScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06)))
             HStack {
+                if lockedProject != nil {
+                    Link("Support", destination: SupportLinks.contact).foregroundStyle(.secondary)
+                } else {
+                Button("Settings…") { store.openSettings() }.buttonStyle(.plain)
+                Spacer()
                 Link("Support", destination: SupportLinks.contact).foregroundStyle(.secondary)
                 Spacer()
                 if !previewID.isEmpty {
@@ -69,6 +88,7 @@ struct ProjectWelcomeView: View {
                 }
                 Button("Import project…") { store.chooseProjectArchive() }
                     .buttonStyle(.plain).foregroundStyle(.secondary)
+                }
             }.font(.system(size: 11)).padding(.top, 18)
         }
         .sheet(isPresented: $previewOpen) { LockedResearchSheet(store: store, activated: true) }
@@ -116,13 +136,13 @@ struct ProjectWelcomeView: View {
 
     @ViewBuilder private var newProject: some View {
         if #available(macOS 26.0, *) {
-            Button { store.beginProjectCreation(); SetupFeedback.selection() } label: {
-                Label("New Project", systemImage: "plus").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+            Button { if let activate { activate() } else { store.beginProjectCreation() }; SetupFeedback.selection() } label: {
+                Label(activate == nil ? "New Project" : "Activate license", systemImage: activate == nil ? "plus" : "key.fill").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
                     .padding(.horizontal, 26).padding(.vertical, 5)
             }.buttonStyle(.glass).controlSize(.large)
         } else {
-            Button { store.beginProjectCreation(); SetupFeedback.selection() } label: {
-                Label("New Project", systemImage: "plus").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+            Button { if let activate { activate() } else { store.beginProjectCreation() }; SetupFeedback.selection() } label: {
+                Label(activate == nil ? "New Project" : "Activate license", systemImage: activate == nil ? "plus" : "key.fill").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
                     .padding(.horizontal, 26).padding(.vertical, 5)
             }.buttonStyle(.bordered).controlSize(.large)
         }

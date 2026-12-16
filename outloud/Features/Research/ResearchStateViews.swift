@@ -7,6 +7,7 @@ struct NativeResearchStatus: View {
         if let id = store.selectedProjectID, let error = store.researchErrors[id] {
             HStack(spacing: 12) {
                 Image(systemName: store.researchNeedsDetails.contains(id) ? "text.badge.plus" : "wifi.exclamationmark").foregroundStyle(Palette.secondary)
+                if error.localizedCaseInsensitiveContains("credit") { Button("Buy credits") { store.openSettings(.billing) } }
                 Text(error).font(AppFont.ui(12)).foregroundStyle(Palette.secondary).lineLimit(3)
                 Spacer()
                 if store.researchNeedsDetails.contains(id) {

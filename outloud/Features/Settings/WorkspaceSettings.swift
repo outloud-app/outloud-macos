@@ -2,7 +2,8 @@ import SwiftUI
 
 struct WorkspaceSettings: View {
     @Binding var section: WorkspaceSettingsSection
-    let projects: [Project]
+    let store: WorkspaceStore
+    var projects: [Project] { store.projects }
     let onBack: () -> Void
     @AppStorage("setupSound") private var setupSound = true
     @AppStorage("setupHaptics") private var setupHaptics = true
@@ -28,63 +29,84 @@ struct WorkspaceSettings: View {
                 Text("Settings").font(AppFont.ui(21, weight: .semibold)).padding(.bottom, 10)
                 ForEach(WorkspaceSettingsSection.allCases) { option in
                     Button { section = option } label: {
-                        Label(option.rawValue, systemImage: option.symbol)
-                            .font(AppFont.ui(14, weight: section == option ? .semibold : .medium))
-                            .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 11).padding(.vertical, 10)
-                            .background(section == option ? Palette.selected : .clear, in: RoundedRectangle(cornerRadius: 10))
-                            .contentShape(Rectangle())
+                        SidebarLabel(title: option.rawValue, symbol: option.symbol, selected: section == option)
                     }.buttonStyle(.plain).accessibilityAddTraits(section == option ? .isSelected : [])
                 }
                 Spacer()
+                if LicenseEnvironment.mode == "test" {
+                    Label("Stripe sandbox", systemImage: "testtube.2").foregroundStyle(Palette.mint).padding(.bottom, 26)
+                }
             }.padding(.top, 61).padding(.horizontal, 20).frame(width: 235)
             ScrollView {
                 VStack(alignment: .leading, spacing: 24) {
                     Text(section.rawValue).font(AppFont.ui(30, weight: .semibold)).tracking(-0.8)
                         .accessibilityAddTraits(.isHeader)
+                    Text(section.subtitle).foregroundStyle(Palette.secondary).padding(.top, -14)
                     switch section {
                     case .general: generalSettings
                     case .research: researchSettings
-                    case .usage: usageSettings
+                    case .usage:
+                        if let usage, usage.included != nil { UsageSettings(usage: usage) { section = .billing } }
+                        else {
+                            SettingsPanel("Shared credits", "circle.hexagongrid") {
+                                Text(usageUnavailable ? "Your balance couldn’t be loaded." : usage == nil ? "Checking your balance…" : "An active paid license is required.")
+                                Button("Check again") { retry += 1 }
+                                Button("Go to Billing") { section = .billing }
+                            }
+                        }
+                    case .billing:
+                        BillingSettings(usage: usage, reload: reload, manage: { openBilling(nil) })
+                        billingStatus
                     case .license: planSettings
                     case .privacy: privacySettings
-                    case .help: AppInformationView()
+                    case .help: SettingsPanel("About the app", "info.circle") { AppInformationView() }
                     }
                 }.frame(maxWidth: 730, alignment: .leading).padding(38)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }.background(Palette.background, in: RoundedRectangle(cornerRadius: 19))
+                    .frame(maxWidth: .infinity)
+            }.id(section).background(Palette.background, in: RoundedRectangle(cornerRadius: 19))
                 .padding(.top, 50).padding([.trailing, .bottom], 9)
         }.font(AppFont.ui(14)).foregroundStyle(Palette.text)
             .task(id: "\(section.rawValue):\(retry)") {
-                if (section == .research || section == .usage) && registry == nil {
+                if section == .research && registry == nil {
                     modelUnavailable = false
                     do { registry = try await ResearchClient().researchModels() }
                     catch { if !Task.isCancelled { modelUnavailable = true } }
                 }
-                if (section == .usage || section == .license) && !Task.isCancelled {
-                    usageUnavailable = false
-                    do { usage = try await ResearchClient().researchUsage() }
-                    catch { if !Task.isCancelled { usageUnavailable = true } }
-                }
+                if [.usage,.license,.billing].contains(section) { await reload() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                Task { await reload() }
             }
     }
 
+    private func reload() async {
+        usageUnavailable = false
+        do { usage = try await ResearchClient().researchUsage() }
+        catch { if !Task.isCancelled { usage = nil; usageUnavailable = true } }
+    }
+
     private var generalSettings: some View {
-        VStack(alignment: .leading, spacing: 11) {
-            Text("Feedback").font(AppFont.ui(17, weight: .semibold))
-            Toggle("Project opening sound", isOn: $setupSound)
-            Divider()
-            Toggle("Trackpad feedback", isOn: $setupHaptics)
-            Divider()
-            detailRow("Toggle sidebar", value: "⌘B")
-            Divider()
-            detailRow("Go back", value: "⌘[")
-        }.toggleStyle(.switch).padding(21)
-            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+        Group {
+            SettingsPanel("Sound & feedback", "waveform") {
+                Toggle("Project opening sound", isOn: $setupSound)
+                Divider()
+                Toggle("Trackpad feedback", isOn: $setupHaptics)
+            }.toggleStyle(.switch)
+            SettingsPanel("Keyboard shortcuts", "command") {
+                SettingValue("Open settings", "⌘ ,")
+                SettingValue("Toggle sidebar", "⌘ B")
+                SettingValue("Go back", "⌘ [")
+                SettingValue("Refresh research", "⌘ R")
+                SettingValue("New project", "⇧ ⌘ N")
+            }
+        }
     }
 
     private var planSettings: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        SettingsPanel("Access on this Mac", "key") {
             if let usage {
+                detailRow("Activation", value: LicenseController.shared.unlocked ? "Active" : "Unlicensed")
+                if let date = parsedDate(usage.access_starts_at) { detailRow("Access began", value: date.formatted(date: .abbreviated, time: .omitted)) }
                 detailRow("Plan", value: usage.plan ?? "Unavailable")
                 if let count = usage.saved_projects {
                     detailRow("Saved projects", value: String(count) + " of " + (usage.project_limit.map(String.init) ?? "unlimited"))
@@ -99,9 +121,9 @@ struct WorkspaceSettings: View {
             Divider()
             Link("View plans", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
             if usage?.portal == true {
-                Button("Manage payments and renewal") { openBilling(nil) }.buttonStyle(AppButtonStyle())
+                Button("Open Billing") { section = .billing }.buttonStyle(AppButtonStyle())
             }
-            Link("Billing and license help", destination: SupportLinks.help)
+            Link("Recover a key or move to another Mac", destination: SupportLinks.help)
             Button("Deactivate this Mac…") { confirmRemoval = true }.buttonStyle(.link)
                 .alert("Deactivate this Mac?", isPresented: $confirmRemoval) {
                     Button("Cancel", role: .cancel) {}
@@ -115,8 +137,7 @@ struct WorkspaceSettings: View {
                     }
                 } message: { Text("Your local projects stay on this Mac. Keep your key to activate again.") }
             billingStatus
-        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+        }
     }
 
     private func openBilling(_ amount: Int?) {
@@ -139,28 +160,19 @@ struct WorkspaceSettings: View {
     }
 
     private var privacySettings: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        SettingsPanel("Your data", "hand.raised") {
             detailRow("Projects on this Mac", value: projects.count.formatted())
             Text("Delete a project and its linked research from Recent projects. Contact the developer to request your data or remove other records. Never send your license key or card details.")
                 .foregroundStyle(Palette.secondary).fixedSize(horizontal: false, vertical: true)
             Link("Request or delete my data", destination: URL(string: "mailto:wirebuilds@icloud.com?subject=Outloud%20data%20request")!)
             Divider()
             Link("Privacy policy", destination: URL(string: "https://tryoutloud.xyz/privacy/")!)
-        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+        }
     }
 
     @ViewBuilder private var researchSettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("Set a schedule under About → Research in each project. New projects default to manual refresh.")
-            detailRow("All sections", value: "400 credits")
-            detailRow("Conversations", value: "150 credits")
-            detailRow("Competitors", value: "150 credits")
-            detailRow("For You", value: "100 credits")
-            Text("Opening reports, Following, saving and searching collected posts use no credits.")
-                .foregroundStyle(Palette.secondary)
-        }.padding(21).background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
-        VStack(alignment: .leading, spacing: 12) {
+        SchedulePicker(store: store)
+        SettingsPanel("Research model", "sparkles") {
             if let registry {
                 detailRow("Current model", value: displayModel(modelID.isEmpty ? registry.default_model : modelID))
                 Divider()
@@ -180,73 +192,7 @@ struct WorkspaceSettings: View {
             }
             Text("A model change applies to the next research session.")
                 .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
-        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
-    }
-
-    private var usageSettings: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            if let usage {
-                detailRow("Current plan", value: usage.plan ?? "Unavailable")
-                if let date = parsedDate(usage.access_ends_at) {
-                    Divider()
-                    detailRow("Access until", value: date.formatted(date: .abbreviated, time: .omitted))
-                }
-                Divider()
-                detailRow("Research sessions recorded this month", value: usage.recorded_sessions.formatted())
-                if let month = parsedDate(usage.period_start) {
-                    Text("Month beginning \(month.formatted(.dateTime.month(.abbreviated).year())) UTC")
-                        .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
-                }
-                Text("Counts sessions recorded since usage tracking was enabled.")
-                    .font(AppFont.ui(12)).foregroundStyle(Palette.secondary)
-                if let model = usage.last_model {
-                    Divider()
-                    detailRow("Last used model", value: displayModel(model))
-                }
-            } else if usageUnavailable {
-                Text("Usage is temporarily unavailable.")
-                Button("Try again") { retry += 1 }.buttonStyle(AppButtonStyle())
-            } else {
-                ProgressView("Loading usage").controlSize(.small)
-            }
-            Divider()
-            if let usage, let included = usage.included, let purchased = usage.purchased, let held = usage.held {
-                detailRow("Included remaining", value: included.formatted())
-                detailRow("Purchased remaining", value: purchased.formatted())
-                detailRow("Reserved for research", value: held.formatted())
-                if let reset = usage.reset {
-                    detailRow("Included credits reset", value: Date(timeIntervalSince1970: Double(reset)).formatted())
-                }
-                Text("Included credits expire at reset. Purchased credits carry over and require active access.")
-                    .font(AppFont.ui(13)).foregroundStyle(Palette.secondary)
-                if let packs = usage.packs, !packs.isEmpty {
-                    Menu("Buy credits") {
-                        ForEach(packs, id: \.self) { n in
-                            Button("£\(n/100) · \(n.formatted()) credits") { pack = n }
-                        }
-                    }.disabled(billingBusy)
-                    .alert("Buy \((pack ?? 0).formatted()) credits?", isPresented: Binding(get: { pack != nil }, set: { if !$0 { pack = nil } }), presenting: pack) { n in
-                        Button("Cancel", role: .cancel) {}
-                        Button("Continue to Stripe · £\(n/100)") { openBilling(n) }
-                    } message: { _ in
-                        let reset = usage.reset.map { Date(timeIntervalSince1970: Double($0)).formatted() } ?? "Unavailable"
-                        Text("You have \(included.formatted()) included and \(purchased.formatted()) purchased credits. Included credits reset on \(reset).\n\nCredit purchases are final. We don’t offer discretionary refunds for unused or partially used credits. Credits cannot be transferred or redeemed for cash. Included credits have no cash redemption value. Your statutory rights are unaffected. Purchased credits carry over and require active access.")
-                    }
-                    billingStatus
-                } else { Text("Top-ups are unavailable.").foregroundStyle(Palette.secondary) }
-                if let activity = usage.activity, !activity.isEmpty {
-                    Divider()
-                    Text("Recent activity").font(AppFont.ui(17, weight: .semibold))
-                    ForEach(activity.indices, id: \.self) { index in
-                        let item = activity[index]
-                        let name = projects.first { $0.remoteResearchID == item.project }?.name ?? "Project"
-                        detailRow(name + " · " + item.lane.replacingOccurrences(of: "_", with: " ").capitalized, value: item.amount.formatted())
-                    }
-                }
-            } else if usage != nil { Text("No balance information is available for this license.") }
-        }.padding(21).frame(maxWidth: .infinity, alignment: .leading)
-            .background(Palette.elevated, in: RoundedRectangle(cornerRadius: 15))
+        }
     }
 
     private func detailRow(_ label: String, value: String) -> some View {
@@ -263,6 +209,8 @@ struct WorkspaceSettings: View {
 
     private func parsedDate(_ value: String?) -> Date? {
         guard let value else { return nil }
-        return ISO8601DateFormatter().date(from: value)
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter.date(from: value) ?? ISO8601DateFormatter().date(from: value)
     }
 }

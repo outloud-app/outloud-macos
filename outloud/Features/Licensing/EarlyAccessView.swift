@@ -21,46 +21,54 @@ struct EarlyAccessRootView: View {
     @State private var inputError = ""
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var bellPulse = false
-    private let website = URL(string: "https://tryoutloud.xyz/#pricing")!
+    @State private var choice = ActivationChoice.project
+    @State private var showingPreview = false
+    @State private var entering = false
+    @State private var opening: UUID?
+    @State private var unlockCost = 0
+    @State private var reveal = false
+    @State private var claiming = false
+    @State private var claimError: String?
+    @State private var launchStore = WorkspaceStore()
+    @State private var completedID = UserDefaults.standard.string(forKey: "outloud.firstProject." + LicenseEnvironment.mode) ?? ""
+    private var first: Project? {
+        launchStore.projects.first { $0.id.uuidString == completedID && $0.remoteResearchID == nil }
+    }
+    private var launcher: Bool { first != nil && !entering && !showingPreview }
+    private var website: URL {
+        #if DEBUG
+        if LicenseEnvironment.mode == "test" { return URL(string: "http://127.0.0.1:48734/buy")! }
+        #endif
+        return URL(string: "https://tryoutloud.xyz/checkout/#mac")!
+    }
     var body: some View {
         Group {
-            if license.unlocked { ContentView() }
-            else { reservationView }
-        }.sheet(isPresented: Binding(get: { draftStore != nil }, set: { if !$0 { draftStore = nil } })) {
-            if let draftStore {
-                ProjectForm(store: draftStore, draftOnly: true, onClose: { self.draftStore = nil })
-            }
-        }.sheet(isPresented: Binding(get: { previewStore != nil }, set: { if !$0 { previewStore = nil } })) {
-            if let previewStore {
-                LockedResearchSheet(store: previewStore, activated: false)
-            }
+            if license.unlocked && !claiming && claimError == nil {
+                ContentView(opening: opening)
+                    .blur(radius: reveal && !reduceMotion ? 16 : 0)
+                    .onAppear { withAnimation(.easeOut(duration: 0.85)) { reveal = false } }
+            } else if let claimError {
+                VStack(spacing: 20) {
+                    Text(claimError)
+                    Button("Retry unlock") { Task { await finishActivation() } }
+                    Button("Open launcher") { self.claimError = nil }
+                }.padding(36)
+            } else if claiming {
+                ProgressView(license.unlocked ? "Unlocking your research…" : "Verifying your license…").frame(minWidth: 460, minHeight: 460)
+            } else if license.hasCompletedInitialCheck && !license.hasReservation {
+                firstRun
+            } else if license.hasReservation {
+                countdown.padding(42).frame(width: 700, height: 590).preferredColorScheme(.dark)
+            } else { restoring }
         }
-    }
-    private var reservationView: some View {
-        ZStack {
-            EarlyPalette.background.ignoresSafeArea()
-            VStack(spacing: 45) {
-                HStack(spacing: 10) {
-                    OutloudMark(color: EarlyPalette.mint).frame(width: 31, height: 31)
-                    Text("outloud").font(AppFont.ui(23, weight: .semibold)).tracking(-0.8)
-                    Spacer()
-
-                }
-                if !license.hasCompletedInitialCheck { restoring }
-                else if license.hasReservation { countdown } else { activation }
-                HStack {
-                    Link("Support", destination: SupportLinks.contact)
-                    Button("Check for Updates…") { AppUpdater.shared.check() }.buttonStyle(.plain).padding(.leading, 16)
-                    Spacer()
-                    Label("License verified", systemImage: "checkmark.shield").opacity(license.hasReservation ? 1 : 0)
-                }.font(AppFont.ui(11)).foregroundStyle(EarlyPalette.secondary)
-            }.frame(maxWidth: 590).padding(48)
-        }.foregroundStyle(Color.white)
-        .frame(minWidth: 700, minHeight: 650)
-        .preferredColorScheme(.dark)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: license.hasReservation)
+        .sheet(isPresented: $selectingPlan) { monthlyOptions }
+        .sheet(isPresented: Binding(get: { previewStore != nil }, set: { if !$0 { previewStore = nil } })) {
+            if let previewStore { LockedResearchSheet(store: previewStore, activated: false) }
+        }
         .task {
             #if DEBUG
+            if let name = ProcessInfo.processInfo.environment["OUTLOUD_CAPTURE_CHOICE"],
+               let option = ActivationChoice(rawValue: name) { choice = option }
             if ProcessInfo.processInfo.environment["OUTLOUD_STORAGE_SELFTEST"] == "1" {
                 do { try LicenseController.storageSelfTest(); print("PASS: Data Protection Keychain round trip without a password prompt.") }
                 catch { print("FAIL: Keychain self-test: \(error.localizedDescription)") }
@@ -89,65 +97,117 @@ struct EarlyAccessRootView: View {
         .frame(maxWidth: .infinity, minHeight: 390)
         .accessibilityIdentifier("outloud-restoring")
     }
+    private var firstRun: some View {
+        ZStack {
+            if let draftStore {
+                ProjectForm(store: draftStore, draftOnly: true, onDraft: { id in
+                    completedID = id.uuidString
+                    UserDefaults.standard.set(completedID, forKey: "outloud.firstProject." + LicenseEnvironment.mode)
+                    launchStore = draftStore
+                    self.draftStore = nil
+                    ProjectWindowMorph.prepareWorkspace()
+                    showingPreview = true
+                }, onClose: { ProjectWindowMorph.collapse { self.draftStore = nil } })
+            } else if showingPreview, let first {
+                LockedWorkspace(project: first, activate: { credits in
+                    unlockCost = credits
+                    choice = .license
+                    entering = true
+                    showingPreview = false
+                }, purchase: { NSWorkspace.shared.open(website) }, close: { showingPreview = false })
+            } else if launcher, let first {
+                ProjectWelcomeView(store: launchStore, lockedProject: first, openPreview: {
+                    ProjectWindowMorph.prepareWorkspace()
+                    showingPreview = true
+                }, activate: {
+                    choice = .license
+                    entering = true
+                })
+            } else { activation }
+        }
+        .frame(width: ProjectWindowMorph.sizing.presentationSize?.width, height: ProjectWindowMorph.sizing.presentationSize?.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(width: ProjectWindowMorph.sizing.fixedSize?.width, height: ProjectWindowMorph.sizing.fixedSize?.height)
+        .allowsHitTesting(!ProjectWindowMorph.sizing.isTransitioning)
+        .background(WorkspaceWindowMode(choosing: !showingPreview, creating: draftStore != nil,
+            activating: !launcher && !showingPreview && draftStore == nil))
+    }
+
     private var activation: some View {
-        VStack(alignment: .leading, spacing: 22) {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("Activate Outloud")
-                    .font(AppFont.ui(33, weight: .medium)).tracking(-1.2)
-                Text("Enter your license key to activate Outloud on this Mac.")
-                    .font(AppFont.ui(14)).foregroundStyle(EarlyPalette.secondary).lineSpacing(5)
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                Text("License key").font(AppFont.ui(12, weight: .medium))
-                LicenseKeyField(text: $key, focused: $keyFocused, enabled: !license.busy, submit: save)
-                    .frame(height: 21)
-                    .padding(14).background(Color.black.opacity(0.3), in: RoundedRectangle(cornerRadius: 7))
-                    .overlay(RoundedRectangle(cornerRadius: 7).stroke(keyFocused ? EarlyPalette.mint : EarlyPalette.border, lineWidth: 1))
-                    
-            }
-            HStack(spacing: 12) {
-                Button(action: save) {
-                    HStack(spacing: 9) {
-                        if license.busy { ProgressView().controlSize(.small).tint(Color.black) }
-                        else { Image(systemName: "key.fill") }
-                        Text(license.busy ? "Activating…" : "Activate")
-                    }
-                }.buttonStyle(ActivateButtonStyle())
-                    .disabled(license.busy || key.isEmpty)
-                    .keyboardShortcut(.defaultAction)
-                    .accessibilityIdentifier("outloud-activate")
+        VStack(spacing: 0) {
+            Text("Welcome to Outloud").font(AppFont.ui(28, weight: .semibold)).tracking(-0.8)
+            Text("Start with your app, or activate your license.")
+                .font(AppFont.ui(14)).foregroundStyle(.secondary).padding(.top, 12)
+            VStack(spacing: 16) {
+                ActivationChoices(choice: $choice)
+                if choice == .license {
+                    HStack {
+                        Image(systemName: "key.fill").foregroundStyle(.secondary)
+                        LicenseKeyField(text: $key, focused: $keyFocused, enabled: !license.busy, submit: save)
+                            .frame(height: 24)
+                    }.padding(10).background(.black.opacity(0.2), in: RoundedRectangle(cornerRadius: 9))
+                }
+            }.padding(12).background(.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 19)).padding(.top, 32)
+            Spacer(minLength: 12)
+            if !inputError.isEmpty { Text(inputError).foregroundStyle(.orange).font(AppFont.ui(12)) }
+            if choice == .license {
                 if !license.continuation.isEmpty {
-                    Button("Continue monthly…") {
-                        selectedPlan = ""
-                        consent = false
-                        inputError = ""
-                        selectingPlan = true
-                    }.disabled(license.busy || key.isEmpty)
-                        .sheet(isPresented: $selectingPlan) { monthlyOptions }
-                } else {
-                Link("Purchase license", destination: website)
-                    .font(AppFont.ui(13, weight: .medium)).padding(.horizontal, 17).padding(.vertical, 11)
-                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(EarlyPalette.border))
+                    Button("Continue monthly…") { selectedPlan = ""; consent = false; selectingPlan = true }.buttonStyle(.link)
                 }
+                if unlockCost > 0 { Text("Activation unlocks this project for \(unlockCost) credits.").font(AppFont.ui(12)) }
+                Link("Lost your key? Recover license", destination: SupportLinks.help).foregroundStyle(EarlyPalette.mint)
+            } else if choice == .project {
+                Label(first == nil ? "Explore a locked research preview" : "Your project is saved", systemImage: "lock")
+            } else {
+                Label("Activate on up to two Macs", systemImage: "laptopcomputer")
             }
-            if !inputError.isEmpty {
-                Label(inputError, systemImage: "exclamationmark.circle").font(AppFont.ui(12)).foregroundStyle(Color(red: 0.96, green: 0.67, blue: 0.53))
-            }
-            if license.message != "Enter the key from your license file." {
-                Text(license.message).font(AppFont.ui(12)).foregroundStyle(EarlyPalette.secondary).lineSpacing(4)
-            }
-            Divider().overlay(EarlyPalette.border)
-            HStack(spacing: 16) {
-                Button("Create your first project") { draftStore = WorkspaceStore() }.buttonStyle(.plain)
-                if !draftID.isEmpty {
-                    Button("Preview invitation…") { previewStore = WorkspaceStore() }.buttonStyle(.link)
+            Button {
+                switch choice {
+                case .license: save()
+                case .project:
+                    if first != nil { entering = false; showingPreview = true }
+                    else { ProjectWindowMorph.begin(fromStarter: false); draftStore = launchStore }
+                case .purchase: NSWorkspace.shared.open(website)
                 }
+            } label: {
+                Group {
+                    if license.busy { ProgressView().controlSize(.small) }
+                    else if choice == .purchase { PurchaseShine() }
+                    else { Text(choice == .license ? (unlockCost > 0 ? "Activate & unlock" : "Activate license") : first == nil ? "Create project" : "Open project") }
+                }.font(AppFont.ui(15, weight: .semibold)).frame(width: 236,height: 45)
+                    .background(.white.opacity(0.1),in: RoundedRectangle(cornerRadius: 13))
+                    .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.08)))
+            }.buttonStyle(.plain).keyboardShortcut(.defaultAction).padding(.top, 16)
+                .disabled(license.busy || (choice == .license && key.isEmpty))
+                .accessibilityIdentifier(choice == .license ? "outloud-activate" : choice.rawValue)
+            if entering { Button("Back to projects") { entering = false }.buttonStyle(.plain).padding(.top, 8) }
+        }.font(AppFont.ui(13)).padding(.horizontal, 52).padding(.vertical, 48)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(.ultraThinMaterial).background(Color(white: 0.13)).preferredColorScheme(.dark)
+            .onChange(of: choice) { _, _ in inputError = "" }
+    }
+
+    private func finishActivation() async {
+        claiming = true
+        claimError = nil
+        defer { claiming = false }
+        if let first, unlockCost == 0, license.previewProof(for: first.id) != nil {
+            UserDefaults.standard.set(first.id.uuidString, forKey: "outloud.previewPending")
+        }
+        guard let first, unlockCost > 0, let proof = license.previewProof(for: first.id),
+              let index = launchStore.projects.firstIndex(where: { $0.id == first.id }) else { return }
+        do {
+            let remote = try await ResearchClient().claimPreview(proof, credits: unlockCost)
+            launchStore.projects[index].remoteResearchID = remote
+            guard launchStore.persist() else {
+                launchStore.projects[index].remoteResearchID = nil
+                throw ResearchError.response
             }
-            Text("Save a draft on this Mac before activation. Research requires paid access and costs up to 400 credits. Open the draft and confirm a refresh when you’re ready.")
-                .font(AppFont.ui(12)).foregroundStyle(EarlyPalette.secondary).lineSpacing(5)
-            Link("Lost your key? Email us with your receipt.", destination: URL(string: "mailto:wirebuilds@icloud.com")!)
-                .font(AppFont.ui(11)).foregroundStyle(EarlyPalette.mint)
-        }.padding(.vertical, 4)
+            UserDefaults.standard.removeObject(forKey: "outloud.previewPending")
+            license.clearPreview(for: first.id)
+            opening = first.id
+            reveal = true
+        } catch { claimError = error.localizedDescription }
     }
     private var monthlyOptions: some View {
         VStack(alignment: .leading, spacing: 18) {
@@ -236,7 +296,12 @@ struct EarlyAccessRootView: View {
             return
         }
         inputError = ""
-        Task { await license.activate(formatted); if license.hasReservation { key = "" } }
+        claiming = true
+        Task {
+            await license.activate(formatted)
+            if license.unlocked { key = ""; await finishActivation() }
+            else { claiming = false; inputError = license.message }
+        }
     }
 }
 
