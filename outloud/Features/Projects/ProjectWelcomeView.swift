@@ -18,22 +18,11 @@ struct ProjectWelcomeView: View {
     var activate: (() -> Void)? = nil
     @Environment(\.dismissWindow) private var dismissWindow
     @Environment(\.colorScheme) private var systemScheme
-    var body: some View {
-        VStack(spacing: 0) {
-            Image("OutloudMascot")
-                .resizable().interpolation(.high).scaledToFill()
-                .frame(width: 86, height: 86).scaleEffect(1.16)
-                .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous)).padding(.top, 44)
-            Text("Outloud").font(.system(size: 23, weight: .semibold)).padding(.top, 10)
-            newProject.onAppear { SetupFeedback.preload() }.background(ProjectCapsuleAnchor()).padding(.top, 28).padding(.bottom, 28)
-            HStack {
-                Text("Recent projects").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
-                Spacer()
-                Text("\(lockedProject == nil ? store.projects.count : 1)").font(.system(size: 11)).foregroundStyle(.tertiary)
-            }.padding(.horizontal, 4).padding(.bottom, 10)
+    private var recentProjects: some View {
             ScrollView {
                 VStack(spacing: 2) {
-                    if let lockedProject, let openPreview {
+                    if activate != nil {
+                        if let lockedProject, let openPreview {
                         Button(action: openPreview) {
                             HStack(spacing: 12) {
                                 ProjectIdentityIcon(project: lockedProject, size: 34, launcher: true)
@@ -42,6 +31,9 @@ struct ProjectWelcomeView: View {
                                 Image(systemName: "lock.fill").foregroundStyle(.secondary)
                             }.padding(10).contentShape(Rectangle())
                         }.buttonStyle(RecentProjectButtonStyle())
+                        } else {
+                            Text("Activate your license to open your projects.").foregroundStyle(.secondary).padding()
+                        }
                     } else {
                     ForEach(store.projects) { project in
                         RecentProjectRow(project: project, open: {
@@ -74,8 +66,36 @@ struct ProjectWelcomeView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background((systemScheme == .dark ? Color.black.opacity(0.12) : Color.white.opacity(0.22)), in: RoundedRectangle(cornerRadius: 16))
             .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(systemScheme == .dark ? Color.white.opacity(0.06) : Color.black.opacity(0.06)))
+    }
+    var body: some View {
+        VStack(spacing: 0) {
+            Image("OutloudMascot")
+                .resizable().interpolation(.high).scaledToFill()
+                .frame(width: 86, height: 86).scaleEffect(1.16)
+                .clipShape(RoundedRectangle(cornerRadius: 21, style: .continuous)).padding(.top, 44)
+            Text("Outloud").font(.system(size: 23, weight: .semibold)).padding(.top, 10)
+            Group {
+                if activate == nil && store.atProjectLimit {
+                    Button { store.openSettings(.license) } label: {
+                        Label("View plan", systemImage: "rectangle.stack.badge.person.crop")
+                            .padding(.horizontal, 22).padding(.vertical, 5)
+                    }.buttonStyle(.bordered).controlSize(.large)
+                    .help("All project slots are in use. Remove a project or review your plan.")
+                } else { newProject }
+            }.onAppear { SetupFeedback.preload() }.background(ProjectCapsuleAnchor()).padding(.top, 28).padding(.bottom, 28)
             HStack {
-                if lockedProject != nil {
+                Text("Recent projects").font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+                Spacer()
+                if activate == nil, let limit = store.projectLimit {
+                    Text("\(store.usedProjects) of \(limit) used")
+                        .font(.system(size: 11, weight: .medium)).foregroundStyle(.secondary)
+                } else {
+                Text("\(lockedProject == nil ? store.projects.count : 1)").font(.system(size: 11)).foregroundStyle(.tertiary)
+                }
+            }.padding(.horizontal, 4).padding(.bottom, 10)
+            recentProjects
+            HStack {
+                if activate != nil {
                     Link("Support", destination: SupportLinks.contact).foregroundStyle(.secondary)
                 } else {
                 Button("Settings…") { store.openSettings() }.buttonStyle(.plain)
@@ -86,10 +106,14 @@ struct ProjectWelcomeView: View {
                     Button("Review preview…") { previewOpen = true }.buttonStyle(.link)
                     Spacer()
                 }
-                Button("Import project…") { store.chooseProjectArchive() }
+                Button("Import project…") { store.chooseProjectArchive() }.disabled(store.atProjectLimit)
                     .buttonStyle(.plain).foregroundStyle(.secondary)
                 }
             }.font(.system(size: 11)).padding(.top, 18)
+        }
+        .task(id: store.projects.count) { if activate == nil { await store.refreshQuota() } }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if activate == nil { Task { await store.refreshQuota() } }
         }
         .sheet(isPresented: $previewOpen) { LockedResearchSheet(store: store, activated: true) }
         .padding(.horizontal, 40).padding(.bottom, 28)

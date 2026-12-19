@@ -13,8 +13,11 @@ extension Color {
 }
 @MainActor final class LicenseController {
     static let shared = LicenseController()
+    var planID: String?
+    var unlocked = false
     func authorizeResearch(_ request: inout URLRequest) throws { throw ResearchError.activation }
 }
+enum LicenseEnvironment { static let fixtureSuffix = ""; static let firstProjectKey = "test.firstProject" }
 @MainActor enum ProjectWindowMorph {
     static var isTransitioning = false
     static func begin(fromStarter: Bool) {}

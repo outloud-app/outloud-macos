@@ -7,8 +7,8 @@ plist="$app/Contents/Info.plist"
 failed=0
 reject() { echo "BLOCKED — $1" >&2; failed=1; }
 read_value() { /usr/bin/plutil -extract "$1" raw -o - "$plist" 2>/dev/null || true; }
-[[ $(read_value CFBundleShortVersionString) == 1.2026.20 ]] || reject "Wrong version"
-[[ $(read_value CFBundleVersion) == 12 ]] || reject "Wrong build"
+[[ $(read_value CFBundleShortVersionString) == 1.0 ]] || reject "Wrong version"
+[[ $(read_value CFBundleVersion) == "${OUTLOUD_BUILD_DATE:-$(date +%Y%m%d)}" ]] || reject "Wrong build"
 [[ $(read_value LSMinimumSystemVersion) == 14.0 ]] || reject "Check deployment target"
 [[ $(read_value OutloudLicenseEnvironment) == live ]] || reject "Wrong license environment"
 for name in OutloudLicenseServerURL OutloudResearchServerURL SUFeedURL; do

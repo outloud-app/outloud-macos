@@ -49,7 +49,7 @@ struct ResearchClient {
             else { throw ResearchError.rejected("Check the preview invitation and try again.") }
             request.setValue(invitation, forHTTPHeaderField: "X-Outloud-Preview")
         }
-        if invitation == nil || path == "desktop/preview/claim" {
+        if path != "desktop/preview/availability" && (invitation == nil || path == "desktop/preview/claim") {
             #if DEBUG
             if !LicenseEnvironment.customerLab, endpoint.scheme == "http", ["127.0.0.1", "localhost"].contains(endpoint.host ?? ""),
                ProcessInfo.processInfo.environment["OUTLOUD_TEST_LICENSING"] != "1" {
@@ -123,6 +123,12 @@ struct ResearchClient {
         return reply.id
     }
 
+    func previewAvailable() async throws -> Bool {
+        struct Availability: Decodable { let available: Bool }
+        let reply: Availability = try await request("desktop/preview/availability", researchContract: true)
+        return reply.available
+    }
+
     func registerPreview(_ proof: String, installation: String) async throws {
         struct Registration: Decodable { let registered: Bool }
         let reply: Registration = try await request("desktop/preview/register",
@@ -144,12 +150,12 @@ struct ResearchClient {
         let prices = ["conversations": 150, "competitors": 150, "for_you": 100]
         guard Set(report.sections).count == report.sections.count,
               report.sections.allSatisfy({ prices[$0] != nil }),
-              report.sections.compactMap({ prices[$0] }).reduce(0, +) == report.credits else { throw ResearchError.response }
+              report.credits == 0 else { throw ResearchError.response }
         return report
     }
 
     func claimPreview(_ invitation: String, credits: Int) async throws -> String {
-        guard (1...400).contains(credits) else { throw ResearchError.response }
+        guard credits == 0 else { throw ResearchError.response }
         let reply: Created = try await request("desktop/preview/claim", body: JSONEncoder().encode(["credits": credits]),
                                                researchContract: true, invitation: invitation)
         guard reply.id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }

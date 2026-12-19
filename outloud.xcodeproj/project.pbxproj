@@ -293,7 +293,7 @@
 				CODE_SIGN_ENTITLEMENTS = outloud/Outloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 20261220;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 8WJ5R8FYT9;
 				ENABLE_APP_SANDBOX = YES;
@@ -314,7 +314,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.2026.20;
+				MARKETING_VERSION = 1.0;
 				OUTLOUD_LICENSE_ENVIRONMENT = live;
 				OUTLOUD_LICENSE_SERVER_URL = "https://outloud-license-api.wirebuilds-outloud.workers.dev";
 				OUTLOUD_RESEARCH_SERVER_URL = "http://127.0.0.1:8766";
@@ -339,7 +339,7 @@
 				CODE_SIGN_ENTITLEMENTS = outloud/Outloud.entitlements;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 12;
+				CURRENT_PROJECT_VERSION = 20261220;
 				DEAD_CODE_STRIPPING = YES;
 				DEVELOPMENT_TEAM = 8WJ5R8FYT9;
 				ENABLE_APP_SANDBOX = YES;
@@ -360,8 +360,9 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 1.2026.20;
+				MARKETING_VERSION = 1.0;
 				OUTLOUD_LICENSE_ENVIRONMENT = live;
+				OUTLOUD_RESEARCH_SERVER_URL = "https://outloud-research-api.fly.dev";
 				OUTLOUD_LICENSE_SERVER_URL = "https://outloud-license-api.wirebuilds-outloud.workers.dev";
 				OUTLOUD_UPDATE_FEED_URL = "https://tryoutloud.pages.dev/updates/appcast.xml";
 				PRODUCT_BUNDLE_IDENTIFIER = com.wirebuilds.outloud;

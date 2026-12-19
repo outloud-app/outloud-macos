@@ -20,6 +20,7 @@ enum ActivationChoice: String, CaseIterable {
 
 struct ActivationChoices: View {
     @Binding var choice: ActivationChoice
+    var canCreate = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         HStack(spacing: 10) {
@@ -41,7 +42,11 @@ struct ActivationChoices: View {
                         Text(option.rawValue).font(AppFont.ui(14, weight: choice == option ? .semibold : .medium))
                             .foregroundStyle(.white.opacity(choice == option ? 1 : 0.65))
                     }.contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityAddTraits(choice == option ? .isSelected : [])
+                }.buttonStyle(.plain)
+                    .disabled(option == .project && !canCreate)
+                    .opacity(option == .project && !canCreate ? 0.34 : 1)
+                    .saturation(option == .project && !canCreate ? 0 : 1)
+                    .accessibilityAddTraits(choice == option ? .isSelected : [])
             }
         }
     }

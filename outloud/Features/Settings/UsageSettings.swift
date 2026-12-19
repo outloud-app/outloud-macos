@@ -46,6 +46,7 @@ struct UsageSettings: View {
                         Text("Section").tag(false)
                         Text("Project").tag(true)
                     }.pickerStyle(.segmented).labelsHidden().frame(width: 200)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                     if byProject {
                         ForEach(Set(activity.map(\.project)).sorted(), id: \.self) { project in
                             let matches = activity.filter { $0.project == project }

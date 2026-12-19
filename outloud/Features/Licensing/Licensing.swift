@@ -21,6 +21,7 @@ private struct LicenseReply: Decodable {
     var preorder_verified: Bool?
     var launch_at: String?
     var founding_number: Int?
+    var plan_id: String?
 }
 
 enum LicenseEnvironment {
@@ -43,9 +44,17 @@ enum LicenseEnvironment {
         return false
         #endif
     }
-    static var firstProjectKey: String { "outloud.firstProject." + mode + (welcomeDemo ? ".welcome" : "") }
-    static var previewPendingKey: String { welcomeDemo ? "outloud.welcome.pending" : "outloud.previewPending" }
-    static var previewDraftKey: String { welcomeDemo ? "outloud.welcome.draft" : "outloud.previewDraft" }
+    static var fixtureSuffix: String {
+        #if DEBUG
+        let env = ProcessInfo.processInfo.environment
+        if env["OUTLOUD_TEST_LICENSING"] == "1", env["OUTLOUD_QA_MODE"] == "1",
+           let id = UUID(uuidString: env["OUTLOUD_QA_PROFILE"] ?? "") { return "." + id.uuidString }
+        #endif
+        return ""
+    }
+    static var firstProjectKey: String { "outloud.firstProject." + mode + fixtureSuffix + (welcomeDemo ? ".welcome" : "") }
+    static var previewPendingKey: String { welcomeDemo ? "outloud.welcome.pending" : "outloud.previewPending" + fixtureSuffix }
+    static var previewDraftKey: String { welcomeDemo ? "outloud.welcome.draft" : "outloud.previewDraft" + fixtureSuffix }
 
     static var mode: String {
         #if DEBUG
@@ -78,6 +87,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
     private(set) var hasCompletedInitialCheck = false
     private(set) var launchDate = ISO8601DateFormatter().date(from: "2026-12-20T00:00:00+03:00")!
     private(set) var busy = false
+    private(set) var planID: String?
     private(set) var foundingNumber: Int?
     private(set) var message = "Enter the key from your license file."
     private var endpoint: URL? {
@@ -96,7 +106,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
     var deviceID: String {
         var storageKey = LicenseEnvironment.welcomeDemo ? "OutloudLicenseDeviceID.welcome" : "OutloudLicenseDeviceID"
         #if DEBUG
-        if ProcessInfo.processInfo.environment["OUTLOUD_QA_MODE"] == "1" { storageKey += ".qa" }
+        if ProcessInfo.processInfo.environment["OUTLOUD_QA_MODE"] == "1" { storageKey += ".qa" + LicenseEnvironment.fixtureSuffix }
         #endif
         if let value = UserDefaults.standard.string(forKey: storageKey) { return value }
         let value = UUID().uuidString
@@ -156,7 +166,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
     }
 
     func continueFounder(_ key: String, plan: String) async throws -> URL {
-        guard let endpoint, LicenseEnvironment.mode == "test", key == continuationKey, continuation[plan] != nil,
+        guard let endpoint, key == continuationKey, continuation[plan] != nil,
               !busy, !unlocked else { throw LicenseError.configuration }
         busy = true
         defer { busy = false }
@@ -194,13 +204,14 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
                 try LicenseKeychain.save(token)
                 hasReservation = true
                 unlocked = reply.unlocked
+            planID = reply.plan_id ?? (reply.founding_number == nil ? nil : "founding")
                 foundingNumber = reply.founding_number.flatMap { (1...200).contains($0) ? $0 : nil }
                 if let date = reply.launch_at.flatMap({ ISO8601DateFormatter().date(from:$0) }) { launchDate = date }
                 message = "Your pre-order is saved on this Mac."
             } else {
                 hasReservation = false
                 unlocked = false
-                if reply.status == "expired", LicenseEnvironment.mode == "test" {
+                if reply.status == "expired" {
                     continuation = reply.continuation ?? [:]
                     continuationKey = key
                     continuationOperation = (UUID().uuidString + UUID().uuidString).replacingOccurrences(of: "-", with: "").lowercased()
@@ -218,6 +229,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
         do {
             let reply = try await send("v1/licenses/check", body: ["device_token": token])
             unlocked = reply.unlocked
+            planID = reply.plan_id ?? (reply.founding_number == nil ? nil : "founding")
             hasReservation = reply.preorder_verified == true || reply.unlocked
             foundingNumber = reply.founding_number.flatMap { (1...200).contains($0) ? $0 : nil }
             if let date = reply.launch_at.flatMap({ ISO8601DateFormatter().date(from:$0) }) { launchDate = date }
@@ -229,6 +241,7 @@ private final class LicenseSessionDelegate: NSObject, URLSessionTaskDelegate, @u
     #endif
     func forget() {
         LicenseKeychain.clear()
+        planID = nil
         foundingNumber = nil
         hasReservation = false
         unlocked = false
@@ -245,7 +258,7 @@ extension LicenseController {
             let receipt: URL?
         }
     }
-    struct Order: Decodable { let state: String }
+    struct Order: Decodable { let state: String; let credits: Int? }
 
     func history() async throws -> History { try await account("history", [:]) }
     func order(_ operation: UUID, cancel: Bool = false) async throws -> Order {

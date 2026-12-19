@@ -251,6 +251,7 @@ private struct HomeResearchSections: View {
             VStack(alignment: .leading, spacing: 12) {
                 ResearchBandHeader(title: name, subtitle: subtitle(name))
                 shelf(items, count: 5, opensConversation: name != "Following")
+                    .blur(radius: store.redactedFeed ? 10 : 0)
                 if items.count > 5 || name == "Following" {
                     Button { openLane(name) } label: { ResearchSeeAllLabel(section: name) }.buttonStyle(.plain)
                         .frame(maxWidth: .infinity)
@@ -484,6 +485,7 @@ struct ResearchDiscoverView: View {
                             }
                         }
                     }
+                    .blur(radius: store.redactedFeed ? 10 : 0)
                     .id(lane)
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
                     .animation(reduceMotion ? nil : .easeInOut(duration: 0.28), value: visibleItems.isEmpty)

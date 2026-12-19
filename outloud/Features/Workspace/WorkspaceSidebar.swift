@@ -4,12 +4,13 @@ struct WorkspaceSidebar: View {
     @Bindable var store: WorkspaceStore
     @Binding var collapsed: Bool
     @Binding var menuOpen: Bool
+    var lockedClose: (() -> Void)? = nil
     @State private var moreOpen = false
     private let rowSpacing: CGFloat = 4
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Button { withAnimation(.easeInOut(duration: 0.2)) { menuOpen.toggle() } } label: {
+            Button { if let lockedClose { lockedClose() } else { withAnimation(.easeInOut(duration: 0.2)) { menuOpen.toggle() } } } label: {
                 HStack(spacing: 10) {
                     ProjectIdentityIcon(project: store.project, size: 28)
                     if !collapsed {
@@ -35,10 +36,10 @@ struct WorkspaceSidebar: View {
                 navigationRow(.following)
                 row("About", symbol: "info.circle", selected: store.showProjectBrief) {
                     store.selectedReference = nil; store.editingDraftID = nil; store.area = .workspace; store.showProjectBrief = true
-                }
+                }.disabled(lockedClose != nil)
                 sectionLabel("Library").padding(.top, 25)
-                navigationRow(.saved)
-                navigationRow(.studio)
+                navigationRow(.saved).disabled(lockedClose != nil)
+                navigationRow(.studio).disabled(lockedClose != nil)
 
             }.padding(.horizontal, 12)
             }
@@ -47,9 +48,9 @@ struct WorkspaceSidebar: View {
                 Link(destination: SupportLinks.feedback) {
                     rowLabel("Give feedback", symbol: "bubble.left", selected: false)
                 }.buttonStyle(.plain).accessibilityLabel("Give feedback").help("Give feedback")
-                Button { moreOpen.toggle() } label: {
-                    rowLabel("More", symbol: "ellipsis.circle", selected: moreOpen)
-                }.buttonStyle(.plain).accessibilityLabel("More").help("More")
+                Button { if let lockedClose { lockedClose() } else { moreOpen.toggle() } } label: {
+                    rowLabel(lockedClose == nil ? "More" : "Projects", symbol: "ellipsis.circle", selected: moreOpen)
+                }.buttonStyle(.plain).accessibilityLabel(lockedClose == nil ? "More" : "Projects").help(lockedClose == nil ? "More" : "Projects")
                     .popover(isPresented: $moreOpen, arrowEdge: .bottom) {
                         VStack(alignment: .leading, spacing: 2) {
                             moreRow("License & Plan", symbol: "key") { store.openSettings(.license) }
@@ -159,6 +160,7 @@ struct WorkspaceProjectMenu: View {
             }
             Divider().padding(.vertical, 5)
             Button(action: onCreate) { Label("Create project", systemImage: "plus").font(AppFont.ui(13)).padding(10).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(.plain)
+                .disabled(store.atProjectLimit)
         }.padding(7).frame(width: 254)
             .background { WorkspaceShellBackground().overlay(.white.opacity(0.3)) }
             .foregroundStyle(Palette.secondary).clipShape(RoundedRectangle(cornerRadius: 13))

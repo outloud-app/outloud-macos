@@ -4,7 +4,7 @@ struct BillingSettings: View {
     let usage: ResearchClient.ResearchUsage?
     let reload: () async -> Void
     let manage: () -> Void
-    @AppStorage("outloud.pendingCreditOrder." + LicenseEnvironment.mode + (LicenseEnvironment.welcomeDemo ? ".welcome" : "")) private var pending = ""
+    @AppStorage(LicenseEnvironment.paymentKey) private var pending = ""
     @State private var selected: Int?
     @State private var busy = false
     @State private var accepted = false
@@ -233,14 +233,14 @@ struct BillingSettings: View {
             #endif
             await loadHistory()
         }
-        .task(id: pending) {
-            while order != nil && !Task.isCancelled {
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-                if !busy { await check() }
-            }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            Task { await check() }
+        .onChange(of: pending) { prior, value in
+            guard !prior.isEmpty, value.isEmpty else { return }
+            custom = false
+            input = ""
+            notice = ""
+            selected = nil
+            accepted = false
+            Task { await reload(); await loadHistory() }
         }
     }
 
@@ -265,15 +265,8 @@ struct BillingSettings: View {
         defer { busy = false }
         do {
             let result = try await license.order(order, cancel: cancel)
-            guard result.state != "pending" else { return }
-            notice = result.state == "paid" ? "Payment verified. Credits added." : result.state == "reversed" ? "Payment reversed." : "Checkout closed. No credits added."
-            await reload()
-            await loadHistory()
-            custom = false
-            input = ""
-            pending = ""
-            selected = nil
-            accepted = false
+            if result.state == "pending" { notice = "Waiting for payment confirmation." }
+            else { NotificationCenter.default.post(name: .creditOrderUpdated, object: nil) }
         } catch { if !Task.isCancelled { notice = "Unable to confirm payment yet. We’ll keep checking." } }
     }
 

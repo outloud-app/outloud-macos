@@ -14,6 +14,25 @@ final class WorkspaceStore {
     var focusedCompetitorID: String?
     var followingFilter: FollowingFilter = .all
     var projects: [Project] = []
+    var redactedFeed = false
+    var quota: ResearchClient.ResearchUsage?
+    var projectLimit: Int? {
+        if let quota { return quota.project_limit }
+        switch LicenseController.shared.planID {
+        case "launch": return 1
+        case "founding", "growth": return 3
+        default: return nil
+        }
+    }
+    var usedProjects: Int { max(projects.count, quota?.saved_projects ?? 0) }
+    var atProjectLimit: Bool { projectLimit.map { usedProjects >= $0 } ?? false }
+
+    func refreshQuota() async {
+        guard LicenseController.shared.unlocked, let usage = try? await ResearchClient().researchUsage(),
+              !Task.isCancelled else { return }
+        quota = usage
+    }
+
     var selectedProjectID: UUID?
     var references: [ReferenceItem] = []
     var savedIDs: Set<String> = []
@@ -57,7 +76,7 @@ final class WorkspaceStore {
                                                              appropriateFor: nil, create: true)
                     .appendingPathComponent("Outloud", isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                fileURL = directory.appendingPathComponent("workspace-v1.json")
+                fileURL = directory.appendingPathComponent("workspace-v1" + LicenseEnvironment.fixtureSuffix + ".json")
                 #if DEBUG
                 if LicenseEnvironment.customerLab {
                     fileURL = directory.appendingPathComponent(LicenseEnvironment.welcomeDemo ? "welcome-workspace-v1.json" : "sandbox-workspace-v1.json")
@@ -122,6 +141,9 @@ final class WorkspaceStore {
                                          watchTargets: watchTargets.filter { $0.projectID != provisional })
         do {
             try JSONEncoder().encode(snapshot).write(to: fileURL, options: .atomic)
+            if !snapshot.projects.isEmpty && provisional == nil && fileURL.lastPathComponent.hasPrefix("workspace-v1") {
+                UserDefaults.standard.set(true, forKey: LicenseEnvironment.firstProjectKey + ".completed")
+            }
             persistenceError = nil
             return true
         } catch {
@@ -130,7 +152,13 @@ final class WorkspaceStore {
         }
     }
 
+    private enum ProjectLimitError: Error { case reached }
+
     func chooseProjectArchive() {
+        guard !atProjectLimit else {
+            importProjectMessage = "All project slots are in use. Check your plan in Settings."
+            return
+        }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
@@ -151,6 +179,7 @@ final class WorkspaceStore {
 
     @discardableResult
     func importProject(_ archive: WorkspaceSnapshot) throws -> Project? {
+        guard !atProjectLimit else { throw ProjectLimitError.reached }
         guard archive.version == 1, archive.projects.count == 1, var project = archive.projects.first,
               !project.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               archive.references.allSatisfy({ $0.projectID == project.id }),
@@ -329,7 +358,7 @@ final class WorkspaceStore {
     }
 
     func beginProjectCreation() {
-        guard !showProjectForm, preparingProjectID == nil, !ProjectWindowMorph.isTransitioning else { return }
+        guard !atProjectLimit, !showProjectForm, preparingProjectID == nil, !ProjectWindowMorph.isTransitioning else { return }
         ProjectWindowMorph.begin(fromStarter: area == .projects)
         showProjectForm = true
     }
@@ -424,6 +453,7 @@ final class WorkspaceStore {
     @discardableResult
     func addProject(name: String, description: String, audience: String, website: String, color: BrandColor, platform: String = "Mac", status: String = "unlaunched", keywords: [String] = [], competitors: [String] = [], iconURL: String? = nil, iconData: Data? = nil, prepareWorkspace: Bool = false) -> Bool {
         guard preparingProjectID == nil else { return false }
+        guard !atProjectLimit else { persistenceError = "Your plan’s project limit has been reached."; return false }
         var project = Project(name: name.trimmingCharacters(in: .whitespacesAndNewlines), description: description,
                               audience: audience, website: website, brandColor: color)
         project.productPlatform = platform

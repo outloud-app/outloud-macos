@@ -26,16 +26,20 @@ struct EarlyAccessRootView: View {
     @State private var showingPreview = false
     @State private var entering = false
     @State private var opening: UUID?
-    @State private var unlockCost = 0
+    @State private var readyToUnlock = false
+    @State private var opportunity = false
+    @AppStorage(LicenseEnvironment.firstProjectKey + ".completed") private var onboarded = false
+    private var canCreate: Bool { first != nil || (!launcherCompleted && opportunity) }
+    private var launcherCompleted: Bool { onboarded || !completedID.isEmpty || !launchStore.projects.isEmpty }
     @State private var reveal = false
     @State private var claiming = false
     @State private var claimError: String?
     @State private var launchStore = WorkspaceStore()
-    @State private var completedID = LicenseEnvironment.welcomeDemo ? "" : UserDefaults.standard.string(forKey: LicenseEnvironment.firstProjectKey) ?? ""
+    @State private var completedID = UserDefaults.standard.string(forKey: LicenseEnvironment.firstProjectKey) ?? ""
     private var first: Project? {
-        launchStore.projects.first { $0.id.uuidString == completedID && $0.remoteResearchID == nil }
+        launchStore.projects.first { $0.id.uuidString == completedID }
     }
-    private var launcher: Bool { first != nil && !entering && !showingPreview }
+    private var launcher: Bool { launcherCompleted && !entering && !showingPreview }
     private var website: URL {
         #if DEBUG
         if LicenseEnvironment.mode == "test" { return URL(string: "http://127.0.0.1:48734/buy")! }
@@ -62,6 +66,7 @@ struct EarlyAccessRootView: View {
                 countdown.padding(42).frame(width: 700, height: 590).preferredColorScheme(.dark)
             } else { restoring }
         }
+        .modifier(CreditReturnMonitor())
         .sheet(isPresented: $selectingPlan) { monthlyOptions }
         .sheet(isPresented: Binding(get: { previewStore != nil }, set: { if !$0 { previewStore = nil } })) {
             if let previewStore { LockedResearchSheet(store: previewStore, activated: false) }
@@ -82,6 +87,11 @@ struct EarlyAccessRootView: View {
             }
             #endif
             await license.restore()
+            if launcherCompleted { onboarded = true }
+            if !license.unlocked && !launcherCompleted {
+                opportunity = (try? await ResearchClient().previewAvailable()) == true
+                if !opportunity && choice == .project { choice = .license }
+            }
             while !Task.isCancelled {
                 do { try await Task.sleep(for: .seconds(300)) } catch { return }
                 await license.restore()
@@ -102,6 +112,7 @@ struct EarlyAccessRootView: View {
         ZStack {
             if let draftStore {
                 ProjectForm(store: draftStore, draftOnly: true, onDraft: { id in
+                    onboarded = true
                     completedID = id.uuidString
                     UserDefaults.standard.set(completedID, forKey: LicenseEnvironment.firstProjectKey)
                     launchStore = draftStore
@@ -110,13 +121,13 @@ struct EarlyAccessRootView: View {
                     showingPreview = true
                 }, onClose: closeSetup)
             } else if showingPreview, let first {
-                LockedWorkspace(project: first, activate: { credits in
-                    unlockCost = credits
+                LockedWorkspace(project: first, activate: { ready in
+                    readyToUnlock = ready
                     choice = .license
                     entering = true
                     showingPreview = false
                 }, purchase: { NSWorkspace.shared.open(website) }, close: { showingPreview = false })
-            } else if launcher, let first {
+            } else if launcher {
                 ProjectWelcomeView(store: launchStore, lockedProject: first, openPreview: {
                     ProjectWindowMorph.prepareWorkspace()
                     showingPreview = true
@@ -128,7 +139,7 @@ struct EarlyAccessRootView: View {
         }
         .modifier(ProjectWindowLayout(starter: launcher && draftStore == nil && !reduceTransparency,
                                       setup: draftStore != nil, workspace: showingPreview))
-        .preferredColorScheme(draftStore != nil ? .light : launcher || showingPreview ? nil : .dark)
+        .preferredColorScheme(draftStore != nil || showingPreview ? .light : launcher ? nil : .dark)
         #if DEBUG
         .task { await checkWelcomeMotion() }
         #endif
@@ -137,7 +148,7 @@ struct EarlyAccessRootView: View {
     }
 
     private func openSetup() {
-        guard !ProjectWindowMorph.isTransitioning, draftStore == nil else { return }
+        guard canCreate, !ProjectWindowMorph.isTransitioning, draftStore == nil else { return }
         ProjectWindowMorph.begin(fromStarter: false)
         draftStore = launchStore
     }
@@ -185,11 +196,11 @@ struct EarlyAccessRootView: View {
 
     private var activation: some View {
         VStack(spacing: 0) {
-            Text("Welcome to Outloud").font(AppFont.ui(28, weight: .semibold)).tracking(-0.8)
-            Text("Start with your app, or activate your license.")
+            Text(entering ? "Activate Outloud" : "Welcome to Outloud").font(AppFont.ui(28, weight: .semibold)).tracking(-0.8)
+            Text(entering ? "Enter your license key or purchase a license." : "Start with your app, or activate your license.")
                 .font(AppFont.ui(14)).foregroundStyle(.secondary).padding(.top, 12)
             VStack(spacing: 0) {
-                ActivationChoices(choice: $choice).padding(10)
+                ActivationChoices(choice: $choice, canCreate: canCreate).padding(10)
                 if choice == .license {
                     Divider().opacity(0.65)
                     HStack(spacing: 9) {
@@ -222,7 +233,7 @@ struct EarlyAccessRootView: View {
                 if !license.continuation.isEmpty {
                     Button("Continue monthly…") { selectedPlan = ""; consent = false; selectingPlan = true }.buttonStyle(.link)
                 }
-                if unlockCost > 0 { Text("Activation unlocks this project for \(unlockCost) credits.").font(AppFont.ui(12)) }
+
                 HStack(spacing: 4) {
                     Image(systemName: "questionmark.circle.fill")
                     Text("Lost your key?")
@@ -246,12 +257,12 @@ struct EarlyAccessRootView: View {
                 Group {
                     if license.busy { ProgressView().controlSize(.small) }
                     else if choice == .purchase { PurchaseShine() }
-                    else { Text(choice == .license ? (unlockCost > 0 ? "Activate & unlock" : "Activate license") : first == nil ? "Create project" : "Open project") }
+                    else { Text(choice == .license ? (readyToUnlock ? "Activate & unlock" : "Activate license") : first == nil ? "Create project" : "Open project") }
                 }.font(AppFont.ui(15, weight: .semibold)).frame(width: 236,height: 45)
                     .background(.white.opacity(0.1),in: RoundedRectangle(cornerRadius: 13))
                     .overlay(RoundedRectangle(cornerRadius: 13).strokeBorder(.white.opacity(0.08)))
             }.buttonStyle(.plain).keyboardShortcut(.defaultAction).padding(.top, 16)
-                .disabled(license.busy || (choice == .license && key.isEmpty))
+                .disabled(license.busy || (choice == .project && !canCreate) || (choice == .license && key.isEmpty))
                 .accessibilityIdentifier(choice == .license ? "outloud-activate" : choice.rawValue)
             if entering { Button("Back to projects") { entering = false }.buttonStyle(.plain).padding(.top, 8) }
         }.font(AppFont.ui(14, weight: .medium)).padding(.horizontal, 56).padding(.vertical, 42)
@@ -270,13 +281,13 @@ struct EarlyAccessRootView: View {
         claiming = true
         claimError = nil
         defer { claiming = false }
-        if let first, unlockCost == 0, license.previewProof(for: first.id) != nil {
+        if let first, first.remoteResearchID == nil, license.previewProof(for: first.id) != nil {
             UserDefaults.standard.set(first.id.uuidString, forKey: LicenseEnvironment.previewPendingKey)
         }
-        guard let first, unlockCost > 0, let proof = license.previewProof(for: first.id),
+        guard let first, first.remoteResearchID == nil, readyToUnlock, let proof = license.previewProof(for: first.id),
               let index = launchStore.projects.firstIndex(where: { $0.id == first.id }) else { return }
         do {
-            let remote = try await ResearchClient().claimPreview(proof, credits: unlockCost)
+            let remote = try await ResearchClient().claimPreview(proof, credits: 0)
             launchStore.projects[index].remoteResearchID = remote
             guard launchStore.persist() else {
                 launchStore.projects[index].remoteResearchID = nil
@@ -290,7 +301,7 @@ struct EarlyAccessRootView: View {
     }
     private var monthlyOptions: some View {
         VStack(alignment: .leading, spacing: 18) {
-            Text("Continue with Outloud · Test mode").font(AppFont.ui(21, weight: .semibold))
+            Text("Continue with Outloud").font(AppFont.ui(21, weight: .semibold))
             Text("Access starts after payment. Keep your key, projects and purchased credits. If you go over the project limit, choose which projects can run research.")
             Picker("Monthly plan", selection: $selectedPlan) {
                 Text("Choose a plan").tag("")
@@ -309,7 +320,7 @@ struct EarlyAccessRootView: View {
             HStack {
                 Button("Cancel") { selectingPlan = false }.keyboardShortcut(.cancelAction)
                 Spacer()
-                Button("Open test checkout") {
+                Button("Open checkout") {
                     Task {
                         do {
                             let url = try await license.continueFounder(key, plan: selectedPlan)
@@ -423,10 +434,10 @@ struct LockedResearchSheet: View {
                     Text("Preview expires " + Date(timeIntervalSince1970: Double(expires)).formatted())
                         .foregroundStyle(.secondary)
                 }
-                if report.credits > 0 {
-                    Text("Unlock for \(report.credits) credits. Only qualifying sections count. Included credits are used first, then purchased credits. Research won’t run again.")
+                if !report.sections.isEmpty {
+                    Text("Your saved results are ready. Unlocking uses no credits.")
                     if activated {
-                        Button("Unlock for \(report.credits) credits") { unlock(report.credits) }
+                        Button("Unlock results") { unlock(report.credits) }
                             .buttonStyle(AppButtonStyle()).disabled(draft?.remoteResearchID != nil || draft == nil)
                     } else {
                         Link("Purchase license", destination: URL(string: "https://tryoutloud.xyz/#pricing")!)
@@ -436,7 +447,7 @@ struct LockedResearchSheet: View {
                     Text("No section met the target. No credits were charged. Your draft is saved.")
                 }
             } else if pending.isEmpty {
-                Text("An invitation covers one attempt for this draft. We’ll send the brief for research. Results stay locked until you activate and confirm up to 400 credits. The invitation expires 48 hours after issue.")
+                Text("An invitation covers one attempt for this draft. We’ll send the brief for research. Results stay locked until you activate your license. The invitation expires 48 hours after issue.")
                 SecureField("Preview invitation", text: $proof).textFieldStyle(.roundedBorder)
                 Button("Start invited preview") { load(start: true) }.buttonStyle(AppButtonStyle())
                     .disabled(proof.count < 43 || draft == nil || activated)
@@ -449,8 +460,8 @@ struct LockedResearchSheet: View {
             if !pending.isEmpty && !busy {
                 HStack {
                     Button("Check status") { load(start: false) }
-                    if activated && confirmed > 0 && report == nil {
-                        Button("Recover unlock · \(confirmed) credits") { unlock(confirmed) }
+                    if activated && report == nil {
+                        Button("Recover unlock") { unlock(0) }
                     }
                     Spacer()
                     if confirmed == 0 || report != nil {

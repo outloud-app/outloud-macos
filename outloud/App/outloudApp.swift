@@ -17,7 +17,12 @@ extension Notification.Name {
 }
 
 struct WorkspaceProjectFocusKey: FocusedValueKey { typealias Value = Bool }
+struct ProjectCreationFocusKey: FocusedValueKey { typealias Value = Bool }
 extension FocusedValues {
+    var outloudCanCreate: Bool? {
+        get { self[ProjectCreationFocusKey.self] }
+        set { self[ProjectCreationFocusKey.self] = newValue }
+    }
     var outloudHasProject: Bool? {
         get { self[WorkspaceProjectFocusKey.self] }
         set { self[WorkspaceProjectFocusKey.self] = newValue }
@@ -27,6 +32,7 @@ extension FocusedValues {
 @main
 struct outloudApp: App {
     @FocusedValue(\.outloudHasProject) private var hasProject
+    @FocusedValue(\.outloudCanCreate) private var canCreate
     init() {
         AppFont.register()
         _ = AppUpdater.shared
@@ -55,8 +61,8 @@ struct outloudApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Project…") { NotificationCenter.default.post(name: .outloudNewProject, object: nil) }
-                    .keyboardShortcut("n", modifiers: [.command, .shift])
-                Button("Import Project…") { NotificationCenter.default.post(name: .outloudImportProject, object: nil) }
+                    .keyboardShortcut("n", modifiers: [.command, .shift]).disabled(canCreate != true)
+                Button("Import Project…") { NotificationCenter.default.post(name: .outloudImportProject, object: nil) }.disabled(canCreate != true)
                 Button("Close Project") { NotificationCenter.default.post(name: .outloudCloseProject, object: nil) }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
             }
@@ -115,7 +121,7 @@ struct outloudApp: App {
                 guard let key = env["OUTLOUD_QA_KEY"], let proof = env["OUTLOUD_QA_PROOF"] else { throw ResearchError.activation }
                 try license.keepPreview(proof, for: id)
                 let summary = try await client.lockedSummary(proof)
-                guard summary.credits == 150, summary.sections == ["conversations"] else { throw ResearchError.response }
+                guard summary.credits == 0, summary.sections == ["conversations"] else { throw ResearchError.response }
                 await license.activate(key)
                 guard license.unlocked else { throw ResearchError.activation }
                 let usage = try await client.researchUsage()
@@ -125,9 +131,9 @@ struct outloudApp: App {
             } else {
                 await license.restore()
                 guard phase == "recover", license.unlocked, let proof = license.previewProof(for: id) else { throw ResearchError.activation }
-                let remote = try await client.claimPreview(proof, credits: 150)
+                let remote = try await client.claimPreview(proof, credits: 0)
                 let usage = try await client.researchUsage()
-                guard usage.included == 2850, usage.saved_projects == 1, usage.held == 0 else { throw ResearchError.response }
+                guard usage.included == 3000, usage.saved_projects == 1, usage.held == 0 else { throw ResearchError.response }
                 try await client.delete(remote, name: "QA preview")
                 guard try await client.researchUsage().saved_projects == 0 else { throw ResearchError.response }
                 license.clearPreview(for: id)

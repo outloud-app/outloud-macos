@@ -327,7 +327,7 @@ struct ProjectForm: View {
             Text("Audience: \(audience)").font(.system(size: 12)).foregroundStyle(ink.opacity(0.6))
             Text(description).font(.system(size: 13)).foregroundStyle(ink.opacity(0.65)).lineSpacing(4).lineLimit(5)
             if existingProject == nil {
-                Text(draftOnly ? "Results stay locked until activation. Unlocking costs up to 400 credits." : "Research costs up to 400 credits for qualifying sections.")
+                Text(draftOnly ? "Activate a license to view your complimentary research." : "Research costs up to 400 credits for qualifying sections.")
                     .font(AppFont.ui(12)).foregroundStyle(ink.opacity(0.75)).fixedSize(horizontal: false, vertical: true)
             }
             HStack(spacing: 17) {

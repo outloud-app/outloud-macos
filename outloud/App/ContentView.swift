@@ -14,6 +14,33 @@ struct ContentView: View {
 
     @State private var pendingOpening: UUID?
 
+    private var lockedPrompt: AnyView?
+    private var returnToProjects: (() -> Void)?
+
+    // Use the same views and local artwork as the workspace. No private post,
+    // media URL or research ID is loaded until the server verifies activation.
+    init(locked project: Project, close: @escaping () -> Void, prompt: AnyView) {
+        lockedPrompt = prompt
+        returnToProjects = close
+        let workspace = WorkspaceStore(inMemory: true)
+        workspace.redactedFeed = true
+        workspace.projects = [project]
+        workspace.selectedProjectID = project.id
+        let examples = workspace.references
+        workspace.references = (0..<12).flatMap { row in
+            examples.map { sample in
+                var item = sample
+                item.projectID = project.id
+                item.id = "redacted-\(row)-\(sample.id)"
+                if item.platform == .tiktok { item.isCompetitor = false }
+                if item.platform == .instagram { item.isCompetitor = true }
+                return item
+            }
+        }
+        workspace.showHome()
+        _store = State(initialValue: workspace)
+    }
+
     init(opening: UUID? = nil) {
         _pendingOpening = State(initialValue: opening)
         #if DEBUG
@@ -61,6 +88,14 @@ struct ContentView: View {
             if page == "reference" { workspace.selectedReference = workspace.projectReferences.first }
         }
         if previewing, page == "projects" { workspace.area = .projects }
+        if previewing, page == "full-launcher" {
+            workspace.area = .projects
+            workspace.projects = ["Daylight", "Northstar", "Tiny Notes"].map {
+                Project(name: $0, description: "", audience: "", website: "")
+            }
+            workspace.quota = try? JSONDecoder().decode(ResearchClient.ResearchUsage.self,
+                from: Data(#"{"period_start":"","recorded_sessions":0,"project_limit":3,"saved_projects":3}"#.utf8))
+        }
         if previewing, page == "settings" { workspace.showSettings = true }
         if previewing, let page, page.hasPrefix("loading-") || page.hasPrefix("refreshing-") {
             workspace.researchingProjectID = workspace.selectedProjectID
@@ -84,6 +119,11 @@ struct ContentView: View {
     }
 
     var body: some View {
+        if lockedPrompt != nil { projectWorkspace }
+        else { application }
+    }
+
+    private var application: some View {
         ZStack {
             if store.showProjectForm {
                 ProjectForm(store: store, expansion: projectExpansion, onClose: { store.showProjectForm = false })
@@ -97,7 +137,8 @@ struct ContentView: View {
         .onAppear {
             if let pendingOpening {
                 self.pendingOpening = nil
-                store.selectProject(pendingOpening)
+                ProjectWindowMorph.prepareWorkspace()
+                store.selectProject(pendingOpening, settleWindow: true)
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -123,6 +164,7 @@ struct ContentView: View {
         .background(WorkspaceWindowMode(choosing: (store.area == .projects && !store.showSettings) || store.showProjectForm || store.preparingProjectID != nil,
                                         creating: store.showProjectForm && store.preparingProjectID == nil,
                                         preparing: store.preparingProjectID != nil))
+        .focusedSceneValue(\.outloudCanCreate, lockedPrompt == nil && !store.atProjectLimit && !store.showProjectForm && store.preparingProjectID == nil)
         .focusedSceneValue(\.outloudHasProject, !store.showProjectForm && store.preparingProjectID == nil)
         .onChange(of: store.preparingProjectID) { previous, next in
             if previous != nil, next == nil, store.isHydrating { SetupFeedback.complete() }
@@ -180,7 +222,7 @@ struct ContentView: View {
                 .animation(reduceMotion ? nil : .timingCurve(0.22, 0.68, 0.2, 1, duration: 0.48), value: workspaceFullScreen)
                 .zIndex(5)
             HStack(spacing: 0) {
-            WorkspaceSidebar(store: store, collapsed: $sidebarCollapsed, menuOpen: $projectMenuOpen)
+            WorkspaceSidebar(store: store, collapsed: $sidebarCollapsed, menuOpen: $projectMenuOpen, lockedClose: returnToProjects)
                 .frame(width: sidebarCollapsed ? 76 : 254)
             VStack(spacing: 0) {
                 ZStack {
@@ -209,6 +251,9 @@ struct ContentView: View {
                         }
                     }
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .blur(radius: lockedPrompt == nil || store.area == .home || showingDiscover ? 0 : 10)
+                    .allowsHitTesting(lockedPrompt == nil)
+                    .accessibilityHidden(lockedPrompt != nil)
                     .id(workspaceContentID)
                     .transition(store.isHydrating ? .opacity : workspaceContentTransition)
                 }
@@ -220,6 +265,7 @@ struct ContentView: View {
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Palette.background)
+                .overlay { lockedPrompt }
                 .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color(hex: 0xD8D5CB).opacity(0.55)))
                 .shadow(color: .black.opacity(0.035), radius: 5, x: 0, y: 2)
@@ -334,6 +380,10 @@ struct ContentView: View {
                 .padding(.leading, toggleLeading)
                 Spacer(minLength: 0)
             }.frame(width: headerColumnWidth, alignment: .leading)
+            if let returnToProjects {
+                Button(action: returnToProjects) { Label("Back to projects", systemImage: "chevron.left") }
+                    .buttonStyle(.plain).font(AppFont.ui(13, weight: .medium))
+            } else {
             Button { store.showGlobalSearch = true } label: {
                 HStack(spacing: 9) {
                     Image(systemName: "magnifyingglass").font(.system(size: 13, weight: .medium))
@@ -344,6 +394,7 @@ struct ContentView: View {
                     .background(.white.opacity(0.4), in: RoundedRectangle(cornerRadius: 9))
                     .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.white.opacity(0.65)))
             }.buttonStyle(.plain).keyboardShortcut("k", modifiers: .command).help("Search this project")
+            }
             Spacer()
             WorkspaceToolbarButton(symbol: "questionmark.circle", label: "About & support", trailingTip: true) { showAppInformation.toggle() }
                 .popover(isPresented: $showAppInformation, arrowEdge: .top) { AppInformationView(compact: true).padding(22).frame(width: 338) }
