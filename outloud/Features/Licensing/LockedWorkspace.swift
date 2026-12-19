@@ -3,16 +3,30 @@ import SwiftUI
 /// Only render non-interactive placeholders. Real posts never reach an unauthenticated client.
 struct LockedWorkspace: View {
     let project: Project
+    @Binding var preparing: Bool
     let activate: (Bool) -> Void
     let purchase: () -> Void
     let close: () -> Void
     @State private var summary: ResearchClient.LockedSummary?
     @State private var error: String?
     @State private var retry = 0
+    @State private var milestones = [String: String]()
     var body: some View {
-        ContentView(locked: project, close: close, prompt: AnyView(prompt))
-            .environment(\.colorScheme, .light)
-            .task(id: retry) { await prepare() }
+        Group {
+            if preparing {
+                PreparationPanel(project: project, milestones: milestones, ready: summary != nil,
+                                 error: error, backLabel: "Back to projects", back: close,
+                                 retry: { retry += 1 }, open: {
+                    ProjectWindowMorph.prepareWorkspace()
+                    preparing = false
+                    if summary != nil { SetupFeedback.complete() }
+                })
+            } else {
+                ContentView(locked: project, close: close, prompt: AnyView(prompt))
+                    .environment(\.colorScheme, .light)
+            }
+        }
+        .task(id: retry) { await prepare() }
     }
 
     private var prompt: some View {
@@ -34,6 +48,7 @@ struct LockedWorkspace: View {
 
     private func prepare() async {
         error = nil
+        milestones = [:]
         let license = LicenseController.shared
         do {
             let client = try ResearchClient()
@@ -47,8 +62,14 @@ struct LockedWorkspace: View {
                 report = try await client.lockedSummary(proof, start: project)
             }
             while ["pending","running"].contains(report.status) {
+                milestones = report.milestones ?? [:]
                 try await Task.sleep(for: .seconds(3))
                 report = try await client.lockedSummary(proof)
+            }
+            try Task.checkCancellation()
+            guard ["complete", "partial"].contains(report.status), !report.sections.isEmpty else {
+                error = "No qualifying results were found. Your project is saved."
+                return
             }
             summary = report
         } catch {

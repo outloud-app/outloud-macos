@@ -137,6 +137,7 @@ struct ResearchClient {
     }
 
     struct LockedSummary: Decodable {
+        let milestones: [String: String]?
         let status: String
         let credits: Int
         let sections: [String]

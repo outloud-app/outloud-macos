@@ -24,6 +24,8 @@ struct EarlyAccessRootView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var choice = ActivationChoice.project
     @State private var showingPreview = false
+    @AppStorage(LicenseEnvironment.firstProjectKey + ".preparing") private var pendingPreparation = false
+    private var preparingPreview: Bool { showingPreview && pendingPreparation }
     @State private var entering = false
     @State private var opening: UUID?
     @State private var readyToUnlock = false
@@ -117,34 +119,38 @@ struct EarlyAccessRootView: View {
                     UserDefaults.standard.set(completedID, forKey: LicenseEnvironment.firstProjectKey)
                     launchStore = draftStore
                     self.draftStore = nil
-                    ProjectWindowMorph.prepareWorkspace()
-                    showingPreview = true
+                    pendingPreparation = true
+                    openPreview()
                 }, onClose: closeSetup)
             } else if showingPreview, let first {
-                LockedWorkspace(project: first, activate: { ready in
+                LockedWorkspace(project: first, preparing: $pendingPreparation, activate: { ready in
                     readyToUnlock = ready
                     choice = .license
                     entering = true
                     showingPreview = false
                 }, purchase: { NSWorkspace.shared.open(website) }, close: { showingPreview = false })
             } else if launcher {
-                ProjectWelcomeView(store: launchStore, lockedProject: first, openPreview: {
-                    ProjectWindowMorph.prepareWorkspace()
-                    showingPreview = true
-                }, activate: {
+                ProjectWelcomeView(store: launchStore, lockedProject: first, openPreview: openPreview, activate: {
                     choice = .license
                     entering = true
                 })
             } else { activation }
         }
         .modifier(ProjectWindowLayout(starter: launcher && draftStore == nil && !reduceTransparency,
-                                      setup: draftStore != nil, workspace: showingPreview))
-        .preferredColorScheme(draftStore != nil || showingPreview ? .light : launcher ? nil : .dark)
+                                      setup: draftStore != nil, workspace: showingPreview && !preparingPreview))
+        .preferredColorScheme(preparingPreview ? nil : draftStore != nil || showingPreview ? .light : launcher ? nil : .dark)
         #if DEBUG
         .task { await checkWelcomeMotion() }
         #endif
-        .background(WorkspaceWindowMode(choosing: !showingPreview, creating: draftStore != nil,
+        .background(WorkspaceWindowMode(choosing: !showingPreview || preparingPreview, creating: draftStore != nil,
+            preparing: preparingPreview,
             activating: !launcher && !showingPreview && draftStore == nil))
+    }
+
+    private func openPreview() {
+        if pendingPreparation { ProjectWindowMorph.preparePreparation() }
+        else { ProjectWindowMorph.prepareWorkspace() }
+        showingPreview = true
     }
 
     private func openSetup() {
@@ -249,7 +255,7 @@ struct EarlyAccessRootView: View {
                 switch choice {
                 case .license: save()
                 case .project:
-                    if first != nil { entering = false; showingPreview = true }
+                    if first != nil { entering = false; openPreview() }
                     else { openSetup() }
                 case .purchase: NSWorkspace.shared.open(website)
                 }

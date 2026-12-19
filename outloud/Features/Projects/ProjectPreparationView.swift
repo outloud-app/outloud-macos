@@ -16,6 +16,30 @@ struct NativePanelSurface: View {
 
 struct ProjectPreparationView: View {
     @Bindable var store: WorkspaceStore
+    private var error: String? {
+        store.preparingProjectID.flatMap { store.researchErrors[$0] }?
+            .replacingOccurrences(of: #" Your project (?:is|and available results are) saved\."#,
+                                  with: "", options: .regularExpression)
+    }
+
+    var body: some View {
+        PreparationPanel(project: store.project, milestones: store.preparationMilestones,
+                         ready: store.preparationReady, error: error, backLabel: "Back to setup",
+                         back: { store.returnToProjectSetup() }, retry: { store.refreshResearch() },
+                         open: { store.openPreparedProject() })
+    }
+}
+
+struct PreparationPanel: View {
+    let project: Project?
+    let milestones: [String: String]
+    let ready: Bool
+    let error: String?
+    let backLabel: String
+    let back: () -> Void
+    let retry: () -> Void
+    let open: () -> Void
+
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
@@ -23,15 +47,9 @@ struct ProjectPreparationView: View {
     private let graphite = Color(hex: 0x252528)
     private let finishingSweepDuration = 0.64
 
-    private var error: String? {
-        store.preparingProjectID.flatMap { store.researchErrors[$0] }?
-            .replacingOccurrences(of: #" Your project (?:is|and available results are) saved\."#,
-                                  with: "", options: .regularExpression)
-    }
-
     private var stage: Stage {
-        let states = store.preparationMilestones
-        if store.preparationReady || states["organization"] == "active" || states["organization"] == "complete" { return .opening }
+        let states = milestones
+        if ready || states["organization"] == "active" || states["organization"] == "complete" { return .opening }
         if states["product"] == "complete" && states["audience"] == "complete" { return .preparing }
         return .reading
     }
@@ -58,12 +76,12 @@ struct ProjectPreparationView: View {
 
     private var confirmedParticles: Double {
         if error != nil { return 0 }
-        if store.preparationReady { return Double(PreparationRing.particleCount) }
+        if ready { return Double(PreparationRing.particleCount) }
         switch stage {
         case .reading: return 4
         case .preparing:
             let settled = ResearchSection.allCases.filter {
-                ["complete", "partial", "failed"].contains(store.preparationMilestones[$0.rawValue] ?? "")
+                ["complete", "partial", "failed"].contains(milestones[$0.rawValue] ?? "")
             }.count
             return Double(19 + 6 * settled)
         case .opening: return 38
@@ -78,8 +96,8 @@ struct ProjectPreparationView: View {
                 statusLabel(title: "Couldn’t finish setup", subtitle: error)
                     .accessibilityElement(children: .combine)
                 HStack(spacing: 10) {
-                    Button("Save and open") { store.openPreparedProject() }.buttonStyle(.bordered)
-                    Button("Try again") { store.refreshResearch() }.buttonStyle(.borderedProminent)
+                    Button("Save and open") { open() }.buttonStyle(.bordered)
+                    Button("Try again") { retry() }.buttonStyle(.borderedProminent)
                 }.padding(.top, 16)
             } else {
                 progressStatus
@@ -101,20 +119,20 @@ struct ProjectPreparationView: View {
             }.ignoresSafeArea()
         }
         .overlay(alignment: .topLeading) {
-            LauncherCloseButton(label: "Back to setup") { store.returnToProjectSetup() }
+            LauncherCloseButton(label: backLabel, action: back)
         }
         .ignoresSafeArea(.container, edges: .top)
         .environment(\.colorScheme, .dark)
-        .task(id: store.preparationReady) {
-            guard store.preparationReady, let projectID = store.preparingProjectID else { return }
+        .task(id: ready) {
+            guard ready else { return }
             if !reduceMotion {
                 try? await Task.sleep(for: .seconds(finishingSweepDuration + 0.08))
             }
             while ProjectWindowMorph.isTransitioning && !Task.isCancelled {
                 try? await Task.sleep(for: .milliseconds(30))
             }
-            guard !Task.isCancelled, store.preparingProjectID == projectID else { return }
-            store.openPreparedProject()
+            guard !Task.isCancelled else { return }
+            open()
         }
     }
 
@@ -155,14 +173,14 @@ struct ProjectPreparationView: View {
                 .overlay(RoundedRectangle(cornerRadius: 25, style: .continuous).strokeBorder(.white.opacity(0.11)))
                 .frame(width: 96, height: 96)
                 .shadow(color: accent.opacity(0.12), radius: 16)
-            if store.project?.iconData != nil || store.project?.iconURL != nil {
-                ProjectIdentityIcon(project: store.project, size: 68)
+            if project?.iconData != nil || project?.iconURL != nil {
+                ProjectIdentityIcon(project: project, size: 68)
             } else {
                 Image(systemName: "sparkles").font(.system(size: 34, weight: .medium))
                     .foregroundStyle(accent)
             }
             PreparationRing(particles: particles, accent: accent, paused: paused)
-                .animation(paused ? nil : .easeInOut(duration: store.preparationReady ? finishingSweepDuration : 1.4),
+                .animation(paused ? nil : .easeInOut(duration: ready ? finishingSweepDuration : 1.4),
                            value: particles)
         }.frame(width: 116, height: 116).accessibilityHidden(true)
     }
