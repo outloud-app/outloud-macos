@@ -8,6 +8,7 @@ private final class ResearchSessionDelegate: NSObject, URLSessionTaskDelegate, @
 
 @MainActor
 struct ResearchClient {
+    static let researchWindow: TimeInterval = 8_460
     private static let session = URLSession(configuration: .ephemeral, delegate: ResearchSessionDelegate(), delegateQueue: nil)
     private let endpoint: URL
 
@@ -239,7 +240,7 @@ struct ResearchClient {
         guard id.range(of: "^[a-zA-Z0-9_-]{8,100}$", options: .regularExpression) != nil else { throw ResearchError.response }
         let path = "desktop/projects/" + id + "/stream"
         let options = ResearchStart(model: model, retry: retry, section: section,
-                                    seconds_remaining: min(300, max(0.1, deadline.timeIntervalSinceNow)),
+                                    seconds_remaining: min(Self.researchWindow, max(0.1, deadline.timeIntervalSinceNow)),
                                     request_id: UUID().uuidString)
         let body = try JSONEncoder().encode(options)
         var state: ProgressReply
@@ -249,19 +250,22 @@ struct ResearchClient {
             state = try await request(path, researchContract: true, deadline: deadline)
         }
         var deliveredRevision = -1
+        var pollInterval = 1.2
         while true {
             try Task.checkCancellation()
             if let revision = state.revision, revision > deliveredRevision {
                 onProgress(state)
                 deliveredRevision = revision
+                pollInterval = 1.2
             }
             if ["complete", "partial", "failed"].contains(state.status) { return state }
             guard state.status == "running" else { throw ResearchError.response }
             guard Date() < deadline else {
                 return ProgressReply(status: "partial", revision: nil, workspace: state.workspace,
-                    error: "Initial research reached five minutes. Your available results are saved.", milestones: state.milestones)
+                    error: "Research reached its time limit. Your available results are saved.", milestones: state.milestones)
             }
-            try await Task.sleep(for: .seconds(min(1.2, max(0, deadline.timeIntervalSinceNow))))
+            try await Task.sleep(for: .seconds(min(pollInterval, max(0, deadline.timeIntervalSinceNow))))
+            pollInterval = min(8, pollInterval * 1.25)
             guard Date() < deadline else { continue }
             do { state = try await request(path, researchContract: true, deadline: deadline) }
             catch let error as URLError where error.code != .cancelled {

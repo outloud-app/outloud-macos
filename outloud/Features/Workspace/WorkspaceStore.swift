@@ -527,7 +527,7 @@ final class WorkspaceStore {
         researchGeneration += 1
         let generation = researchGeneration
         let projectID = project.id
-        let deadline = Date().addingTimeInterval(300)
+        let deadline = Date().addingTimeInterval(ResearchClient.researchWindow)
         if !attachOnly { researchingProjectID = projectID }
         researchErrors[projectID] = nil
         researchNeedsDetails.remove(projectID)
